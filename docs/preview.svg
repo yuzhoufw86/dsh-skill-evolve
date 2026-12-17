@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" fill="none">
+  <!-- signals observed -->
+  <rect x="44" y="112" width="92" height="76" rx="20" fill="#F59E0B"/>
+  <path d="M58 152H72L79 136L90 170L99 145L104 152H122" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- proposal flow -->
+  <path d="M148 150H220" stroke="#7C8FA6" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="2 10"/>
+  <path d="M212 142L222 150L212 158" stroke="#7C8FA6" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- versioned skill document -->
+  <rect x="272" y="36" width="138" height="212" rx="20" fill="#60A5FA" opacity="0.52"/>
+  <rect x="258" y="40" width="140" height="214" rx="20" fill="#3B82F6"/>
+  <rect x="280" y="72" width="78" height="11" rx="5.5" fill="#FFFFFF"/>
+  <rect x="280" y="104" width="88" height="8" rx="4" fill="#FFFFFF" opacity="0.9"/>
+  <rect x="280" y="124" width="64" height="8" rx="4" fill="#FFFFFF" opacity="0.76"/>
+  <rect x="280" y="144" width="80" height="8" rx="4" fill="#FFFFFF" opacity="0.76"/>
+  <rect x="280" y="164" width="50" height="8" rx="4" fill="#FFFFFF" opacity="0.6"/>
+  <rect x="280" y="196" width="94" height="32" rx="16" fill="#FFFFFF"/>
+  <path d="M300 212L311 223L329 204" stroke="#2A9D8F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M350 104C345 73 364 45 402 32C407 69 388 100 350 104Z" fill="#2A9D8F"/>
+  <path d="M356 95C363 75 376 58 393 44" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" opacity="0.78"/>
+
+  <!-- validated and reversible -->
+  <path d="M408 150H480" stroke="#7C8FA6" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="2 10"/>
+  <path d="M472 142L482 150L472 158" stroke="#7C8FA6" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="504" y="80" width="92" height="84" rx="20" fill="#2A9D8F"/>
+  <path d="M550 96L573 104V123C573 138 563 148 550 154C537 148 527 138 527 123V104L550 96Z" fill="#FFFFFF"/>
+  <path d="M539 124L547 132L562 115" stroke="#2A9D8F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="550" cy="220" r="25" fill="#F59E0B"/>
+  <path d="M563 218A13 13 0 1 0 558 230" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M564 207L565 219L553 219" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- feedback loop -->
+  <path d="M550 252C550 280 516 282 484 282H156C124 282 90 280 90 248V216" stroke="#7C8FA6" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 10"/>
+  <path d="M82 224L90 215L98 224" stroke="#7C8FA6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

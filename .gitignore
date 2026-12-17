@@ -1,0 +1,10 @@
+node_modules/
+coverage/
+dist/
+*.tgz
+*.log
+.env
+.env.*
+.skill-evolve/
+.DS_Store
+Thumbs.db

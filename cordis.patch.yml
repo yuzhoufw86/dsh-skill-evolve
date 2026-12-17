@@ -1,0 +1,5 @@
+# DSH bundle patch: mount dsh-skill-evolve-plugin as plugin id dsh-skill-evolve.
+# The defaults reuse the profile's configured model provider/model.
+- insert:
+    - id: dsh-skill-evolve
+      name: dsh-skill-evolve-plugin

@@ -1,0 +1,166 @@
+/**
+ * dsh-skill-evolve — host plugin entry for DeepSeek Harness.
+ *
+ * Honest self-evolution:
+ *   - Signals are collected from real tools/turn events.
+ *   - Manual tools (scan / learn / curate) default to plan/dry-run.
+ *   - The model only returns JSON proposals; this host validates, backs up,
+ *     writes, audits and can restore every managed skill.
+ *   - Skills are ordinary DSH skill folders (`<name>/SKILL.md`), so the normal
+ *     DSH skill catalog discovers them; they are not a private side store.
+ */
+import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { readFileSync } from 'node:fs';
+import { SkillStore } from './store.js';
+import { SignalCollector } from './signals.js';
+import { AutoEvolver } from './autoEvolver.js';
+import { AutoCurator } from './autoCurator.js';
+import { buildTools } from './tools.js';
+import { RegressionMonitor } from './watch.js';
+
+export const name = 'dsh-skill-evolve';
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+/** Host services needed before this plugin mounts. The timer service is not
+ * required: AutoCurator probes it defensively and falls back to an unref'd
+ * interval when ctx.timer is not injected. */
+export const inject = ['tools'];
+
+function defaultDshHome() {
+  if (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.trim() !== '')
+    return resolve(process.env.DSH_HOME.trim());
+  return join(homedir(), '.dsh');
+}
+
+/**
+ * Resolve plugin defaults without mutating the supplied config object.
+ * The Command Code provider is already configured in this profile, so the
+ * default model reuses its deepseek/deepseek-v4.1-flash route. An explicitly
+ * configured provider/model always wins.
+ */
+export function resolveConfig(raw = {}) {
+  const home = defaultDshHome();
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const skillsRoot = typeof input.skillsRoot === 'string' && input.skillsRoot.trim() !== ''
+    ? resolve(input.skillsRoot.trim())
+    : join(home, 'skills');
+  const logsRoot = typeof input.logsRoot === 'string' && input.logsRoot.trim() !== ''
+    ? resolve(input.logsRoot.trim())
+    : join(home, 'storages', 'dsh-skill-evolve');
+  return {
+    ...input,
+    enabled: input.enabled !== false,
+    skillsRoot,
+    logsRoot,
+    provider: typeof input.provider === 'string' && input.provider.trim() !== ''
+      ? input.provider.trim()
+      : 'commandcode',
+    model: typeof input.model === 'string' && input.model.trim() !== ''
+      ? input.model.trim()
+      : 'deepseek/deepseek-v4.1-flash',
+    autoEvolve: input.autoEvolve !== false,
+    autoApply: input.autoApply === true,
+    nudgeInterval: Number(input.nudgeInterval) > 0 ? Number(input.nudgeInterval) : 15,
+    minSignals: Number(input.minSignals) > 0 ? Number(input.minSignals) : 2,
+    autoEvolveWindowHours: Number(input.autoEvolveWindowHours) > 0 ? Number(input.autoEvolveWindowHours) : 24,
+    maxTokens: Number(input.maxTokens) > 0 ? Number(input.maxTokens) : 4096,
+    reviewTimeoutMs: Number(input.reviewTimeoutMs) > 0 ? Number(input.reviewTimeoutMs) : 120000,
+    reviewRetries: Number(input.reviewRetries) >= 0 ? Number(input.reviewRetries) : 1,
+    minReviewGapMinutes: Number(input.minReviewGapMinutes) > 0 ? Number(input.minReviewGapMinutes) : 10,
+    maxReviewsPerDay: Number(input.maxReviewsPerDay) > 0 ? Number(input.maxReviewsPerDay) : 12,
+    // Daily model budget shared by automatic reviews and manual proposal tools.
+    // 0 disables that cap; defaults keep unattended spending bounded.
+    dailyModelCallLimit: input.dailyModelCallLimit !== undefined && input.dailyModelCallLimit !== null
+      && Number.isFinite(Number(input.dailyModelCallLimit)) && Number(input.dailyModelCallLimit) >= 0
+      ? Math.floor(Number(input.dailyModelCallLimit)) : 40,
+    dailyTokenBudget: input.dailyTokenBudget !== undefined && input.dailyTokenBudget !== null
+      && Number.isFinite(Number(input.dailyTokenBudget)) && Number(input.dailyTokenBudget) >= 0
+      ? Math.floor(Number(input.dailyTokenBudget)) : 600000,
+    memoryScope: input.memoryScope === 'workspace' ? 'workspace' : 'global',
+    maxDescriptionChars: Number(input.maxDescriptionChars) > 0 ? Number(input.maxDescriptionChars) : 60,
+    staleAfterDays: Number(input.staleAfterDays) > 0 ? Number(input.staleAfterDays) : 14,
+    archiveAfterDays: Number(input.archiveAfterDays) > 0 ? Number(input.archiveAfterDays) : 30,
+    consolidate: input.consolidate === true,
+    protectedSkills: typeof input.protectedSkills === 'string' ? input.protectedSkills : '',
+    autoCurate: input.autoCurate !== false,
+    autoCurateApply: input.autoCurateApply === true,
+    autoCurateForce: input.autoCurateForce === true,
+    curatorTickMinutes: Number(input.curatorTickMinutes) > 0 ? Number(input.curatorTickMinutes) : 15,
+    curatorIdleMinutes: Number(input.curatorIdleMinutes) > 0 ? Number(input.curatorIdleMinutes) : 10,
+    curatorIntervalMinutes: Number(input.curatorIntervalMinutes) > 0 ? Number(input.curatorIntervalMinutes) : 1440,
+    failureStreakThreshold: Number(input.failureStreakThreshold) > 0 ? Number(input.failureStreakThreshold) : 3,
+    regressionWatch: input.regressionWatch !== false,
+    watchWindowMinutes: Number(input.watchWindowMinutes) > 0 ? Number(input.watchWindowMinutes) : 30,
+    watchMinFailures: Number(input.watchMinFailures) > 0 ? Number(input.watchMinFailures) : 3,
+    watchMinTotal: Number(input.watchMinTotal) > 0 ? Number(input.watchMinTotal) : 5,
+    watchMinRate: Number(input.watchMinRate) > 0 ? Number(input.watchMinRate) : 0.25,
+    watchBaselineMargin: Number(input.watchBaselineMargin) > 0 ? Number(input.watchBaselineMargin) : 0.15,
+  };
+}
+
+/**
+ * Mount the plugin into a Cordis/DSH root context.
+ * All registrations (tools, listeners) belong to this plugin fiber, so edits
+ * reload them without leaking stale hooks or timers into the running host.
+ */
+export function apply(ctx, rawConfig = {}) {
+  const config = resolveConfig(rawConfig);
+  if (config.enabled !== true) return;
+  const logger = ctx.logger ?? console;
+  const store = new SkillStore({ skillsRoot: config.skillsRoot, logsRoot: config.logsRoot });
+  const monitor = new RegressionMonitor({ store, config, logger });
+  const signals = new SignalCollector({ store, config, logger, monitor });
+  const runtime = { ctx, store, config, signals, monitor, logger };
+
+  // Register our public tools in the root tool registry. Registration
+  // returns a disposer managed by the plugin's fiber (ctx.tools.register uses
+  // a layer effect); do not double-wrap it.
+  const tools = buildTools(runtime);
+  for (const tool of tools) {
+    ctx.tools.register(tool);
+  }
+
+  if (signals.enabled) {
+    const disposeSignals = signals.attach(ctx);
+    if (typeof disposeSignals === 'function')
+      ctx.effect(() => disposeSignals, 'dsh-skill-evolve: signal listeners');
+  }
+
+  const autoEvolver = new AutoEvolver({ ctx, store, config, signals, logger });
+  // The evolver's listeners are registered on ctx as well; they are disposed
+  // together with the plugin fiber on unload/reload.
+  autoEvolver.attach();
+
+  // Idle-time unattended curator: plan-only by default (writes a report and
+  // telemetry, never touches the library until autoCurateApply is on).
+  const autoCurator = new AutoCurator({
+    ctx,
+    store,
+    config,
+    logger,
+    isBusy: () => autoEvolver.busy.size > 0,
+  });
+  if (config.enabled !== false)
+    autoCurator.attach();
+
+  // Tools (notably skill_evolve_review) reach the live evolver through the
+  // shared runtime object; it is populated after mount so the reference is
+  // always the mounted instance.
+  runtime.autoEvolver = autoEvolver;
+  runtime.autoCurator = autoCurator;
+
+  store.audit({
+    op: 'plugin.mount',
+    skill: '',
+    reason: `v${pkg.version}; ${config.provider}/${config.model}; autoEvolve=${config.autoEvolve}; autoApply=${config.autoApply}; autoCurate=${config.autoCurate}; autoCurateApply=${config.autoCurateApply}; consolidate=${config.consolidate}; failureStreakThreshold=${config.failureStreakThreshold}; regressionWatch=${config.regressionWatch}; dailyModelCallLimit=${config.dailyModelCallLimit}; dailyTokenBudget=${config.dailyTokenBudget}`,
+  });
+  logger?.info?.(
+    `[skill-evolve] mounted v${pkg.version}: skills=${config.skillsRoot}, provider=${config.provider}, model=${config.model}, `
+    + `autoEvolve=${config.autoEvolve}, autoApply=${config.autoApply}, autoCurate=${config.autoCurate}, autoCurateApply=${config.autoCurateApply}, consolidate=${config.consolidate}, regressionWatch=${config.regressionWatch}, `
+    + `dailyModelCallLimit=${config.dailyModelCallLimit}, dailyTokenBudget=${config.dailyTokenBudget}`,
+  );
+
+  return { config, store, signals, monitor, autoEvolver, autoCurator, tools };
+}
+
+export default { name, inject, apply, resolveConfig };

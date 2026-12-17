@@ -1,0 +1,63 @@
+{
+  "name": "dsh-skill-evolve-plugin",
+  "version": "0.6.0",
+  "description": "Self-evolving skills for DeepSeek Harness: turn failures, corrections and repeated workflows into reviewed SKILL.md updates with backups, rollback, budgets and reversible curation.",
+  "license": "MIT",
+  "author": "dsh-skill-evolve contributors",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "skill-evolution",
+    "self-evolving",
+    "agent-skills",
+    "memory"
+  ],
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "type": "module",
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "scripts": {
+    "test": "node --test test/core.test.js test/evolve-safety.test.js test/p2.test.js test/p3.test.js",
+    "eval": "node eval.js",
+    "prepublishOnly": "npm test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "index.js",
+    "store.js",
+    "propose.js",
+    "prompts.js",
+    "signals.js",
+    "tools.js",
+    "curator.js",
+    "autoEvolver.js",
+    "autoCurator.js",
+    "memory.js",
+    "safety.js",
+    "watch.js",
+    "telemetry.js",
+    "reviewReport.js",
+    "eval.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "test"
+  ]
+}

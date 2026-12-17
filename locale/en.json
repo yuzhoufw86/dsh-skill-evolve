@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Skill evolution",
+    "description": "Turns tool failures, user corrections and repeated workflows into reviewed updates to your local DSH skills. Observes session signals, asks the configured model for JSON proposals, validates them, and writes versioned SKILL.md files with backups and rollback. It can also archive or consolidate stale plugin-managed skills. Use skill_evolve_status, scan, learn, review, apply_pending, curate, rollback and report to inspect, propose, approve, reject or curate changes. Enabling it adds model requests to your configured provider: background reviews run by default and may send bounded, best-effort-redacted excerpts of recent tool calls and messages, current skill text and pending proposals. It changes only skills managed by this plugin (plus explicitly approved edits to other skills) and stores state, logs and reports locally. Disabling it stops observation and background work; existing skills and logs remain on disk.",
+    "detail": "docs/DETAIL.md"
+  }
+}
