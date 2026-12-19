@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.3] - 2026-12-20
+
+### Changed
+
+- The `tool-repeat` signal no longer counts repeated **read-only / status /
+  inspection** tool calls (`read`, `grep`, `glob`, `cordis_inspect`, `get_goal`,
+  `skill_evolve_status`, `memory_*`, `job_*`, `list_*`, `present`, `wait_agent`,
+  …). Repeating those is agent bookkeeping, not a retry worth proposing a skill
+  over — live measurement showed read-only repeats made up ~69% of `tool-repeat`,
+  flooding the model's proposal window with session noise. Write-capable repeats
+  (e.g. `apply_patch`) and all failures still produce their usual signals.
+
 ## [0.6.2] - 2026-12-20
 
 ### Fixed

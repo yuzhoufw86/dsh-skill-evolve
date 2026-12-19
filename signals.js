@@ -31,6 +31,27 @@ const MAX_PER_KIND = 40;
 /** Tool names that mean "an agent loaded a skill". */
 const SKILL_LOAD_TOOLS = new Set(['skill', 'skills', 'skill_load', 'skill_view']);
 
+/**
+ * Read-only / status / inspection tools. Repeating one of these is normal
+ * agent bookkeeping (reading a file, querying state), not a retry worth
+ * turning into a `tool-repeat` proposal signal. Excluding them keeps the
+ * signal window from being flooded with session bookkeeping noise — observed
+ * live at ~69% of `tool-repeat` (see review-round-025). Errors from these
+ * tools still flow through the failure path above, so real problems are not
+ * masked.
+ */
+const READONLY_TOOLS = new Set([
+  // file inspection
+  'read', 'grep', 'glob',
+  // harness / plugin status & memory inspection
+  'cordis_inspect', 'get_goal', 'skill_evolve_status', 'memory_get', 'memory_search',
+  'memory_status', 'job_list', 'job_output', 'list_agents', 'list_subagent_models',
+  'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
+  'acp_status', 'acp_cache', 'search_context',
+  // delivery / display (no side effect on state)
+  'present', 'wait_agent',
+]);
+
 /** Default consecutive tool failures that count as a failure streak. */
 const DEFAULT_FAILURE_STREAK = 3;
 
@@ -267,7 +288,10 @@ export class SignalCollector {
     }
 
     // Success path: detect repeated identical calls (the agent retrying a
-    // read-only call, or re-running the same command).
+    // read-only call, or re-running the same command). Read-only / status
+    // tools are excluded: repeating them is bookkeeping, not a retry signal.
+    if (READONLY_TOOLS.has(toolName))
+      return;
     const fp = argumentFingerprint(exec?.arguments);
     const key = `${toolName}::${fp}`;
     const rec = this.repeats.get(key) ?? { count: 0, lastAt: Date.now(), samples: [] };

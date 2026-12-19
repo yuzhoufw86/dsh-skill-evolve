@@ -271,6 +271,24 @@ test('signal collector captures failures and repeats, and waterfall calls next()
   } finally { f.cleanup(); }
 });
 
+test('signal collector skips tool-repeat for read-only/status tools but keeps it for writes', async () => {
+  const f = fixture();
+  try {
+    const collector = new SignalCollector({ store: f.store, config: { enabled: true } });
+    // Repeating a read-only tool many times must NOT emit tool-repeat.
+    const roExec = { name: 'read', arguments: { file_path: '/x' }, agent: { id: 'agent-a' } };
+    for (let i = 0; i < 6; i++) collector.onToolResult(roExec, { isError: false, content: [] });
+    assert.equal(f.store.state.signals.some((s) => s.kind === 'tool-repeat'), false,
+      'read-only repeats must not become tool-repeat signals');
+
+    // Repeating a write-capable tool still emits tool-repeat.
+    const writeExec = { name: 'apply_patch', arguments: { input: 'patch' }, agent: { id: 'agent-a' } };
+    for (let i = 0; i < 3; i++) collector.onToolResult(writeExec, { isError: false, content: [] });
+    assert.ok(f.store.state.signals.some((s) => s.kind === 'tool-repeat' && s.tool === 'apply_patch'),
+      'write-tool repeats must still emit tool-repeat');
+  } finally { f.cleanup(); }
+});
+
 test('AutoEvolver ignores below-threshold turns and parks proposals unless autoApply is on', async () => {
   const f = fixture();
   try {
