@@ -24,7 +24,12 @@
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildConsolidationPrompt } from './prompts.js';
+import {
+  buildConsolidationPrompt,
+  buildConsolidationOutlinePrompt,
+  buildConsolidationSectionPrompt,
+  buildUmbrellaBodyPrompt,
+} from './prompts.js';
 import { callModelResilient, extractJSON } from './propose.js';
 import { writeCuratorMemory } from './memory.js';
 import { skillHash, validateSkillName } from './store.js';
@@ -132,6 +137,236 @@ export function planDeterministic(store, config) {
   return { flagged, archiveCandidates, skipped };
 }
 
+function freshModelMetrics() {
+  return {
+    attempts: 0,
+    durationMs: 0,
+    usage: { input: 0, output: 0, total: 0, estimated: false },
+    truncated: false,
+  };
+}
+
+function addModelMetrics(total, part) {
+  if (!total || !part)
+    return total;
+  total.attempts += Number(part.attempts) || 0;
+  total.durationMs += Number(part.durationMs) || 0;
+  total.truncated = total.truncated === true || part.truncated === true;
+  if (part.usage) {
+    const usage = total.usage ?? { input: 0, output: 0, total: 0, estimated: false };
+    usage.input += Number(part.usage.input) || 0;
+    usage.output += Number(part.usage.output) || 0;
+    usage.total += Number(part.usage.total) || 0;
+    usage.estimated = usage.estimated === true || part.usage.estimated === true;
+    total.usage = usage;
+  }
+  return total;
+}
+
+/**
+ * Bounded fallback for consolidation when a single all-in-one JSON response
+ * hits the model's output ceiling. The outline proposes only decisions; each
+ * umbrella body and each appended section is then authored in its own small
+ * JSON call. A failed item is skipped instead of losing the whole plan.
+ */
+async function planConsolidationStaged(store, config, { llm, provider, model, signal, managed }) {
+  const metrics = freshModelMetrics();
+  const timeoutMs = Number(config.reviewTimeoutMs) > 0 ? Number(config.reviewTimeoutMs) : 120000;
+  const retries = Number(config.reviewRetries) >= 0 ? Number(config.reviewRetries) : 1;
+  const maxTokens = Number(config.maxTokens) > 0 ? Number(config.maxTokens) : 4096;
+  const stage = async (prompt, truncationHint) => {
+    const result = await callModelResilient(llm, {
+      provider,
+      model,
+      system: '你是一个技能库策展器。只输出 JSON。',
+      prompt,
+      maxTokens,
+      signal,
+    }, { timeoutMs, retries, truncationHint });
+    addModelMetrics(metrics, {
+      attempts: result.attempts,
+      durationMs: result.durationMs,
+      usage: result.usage,
+      truncated: result.truncated,
+    });
+    return result;
+  };
+  const errors = [];
+
+  const outlineResult = await stage(
+    buildConsolidationOutlinePrompt({ managedSkills: managed }),
+    '（上次输出超过 token 上限被截断。本次只输出决策提纲，最多 1–2 项合并，不要写 body 或 section，并确保 JSON 完整闭合。）',
+  );
+  if (outlineResult.error || outlineResult.truncated)
+    return { ok: false, error: `分阶段提纲生成失败：${outlineResult.error ?? '输出被截断'}`, plan: null, metrics };
+  const outline = extractJSON(outlineResult.text);
+  if (outline === null || typeof outline !== 'object')
+    return { ok: false, error: '分阶段提纲不是可解析的 JSON', plan: null, metrics };
+
+  const managedNames = new Set(managed.map((s) => s.name));
+  const umbrellaOutlines = [];
+  const proposedNames = new Set();
+  for (const raw of Array.isArray(outline.new_umbrellas) ? outline.new_umbrellas : []) {
+    const name = String(raw?.name ?? '').trim();
+    const description = String(raw?.description ?? '').trim();
+    if (!name || !description)
+      continue;
+    const nameError = validateSkillName(name);
+    if (nameError) {
+      errors.push(`new_umbrellas.${name}：${nameError}`);
+      continue;
+    }
+    if (proposedNames.has(name) || managedNames.has(name) || store.readSkill(name) !== null) {
+      errors.push(`new_umbrellas.${name} 已存在或重复，忽略`);
+      continue;
+    }
+    if (umbrellaOutlines.length >= 2) {
+      errors.push(`new_umbrellas 超过分阶段上限 2 个，忽略 ${name}`);
+      continue;
+    }
+    proposedNames.add(name);
+    umbrellaOutlines.push({ name, description, reason: String(raw?.reason ?? '').trim() });
+  }
+
+  const allowedTarget = (name) => managedNames.has(name) || proposedNames.has(name) || store.readSkill(name) !== null;
+  const consolidations = [];
+  const seenSources = new Set();
+  for (const raw of Array.isArray(outline.consolidations) ? outline.consolidations : []) {
+    const from = String(raw?.from ?? '').trim();
+    const into = String(raw?.into ?? '').trim();
+    if (!from || !into)
+      continue;
+    if (!managedNames.has(from)) {
+      errors.push(`consolidation.from=${from} 不在本插件管理的技能清单里，忽略`);
+      continue;
+    }
+    if (from === into)
+      continue;
+    if (seenSources.has(from)) {
+      errors.push(`consolidations 里源技能 ${from} 出现多次，只保留第一条`);
+      continue;
+    }
+    if (!allowedTarget(into)) {
+      errors.push(`consolidation.into=${into} 不是现有技能或本次将新建的伞式技能，忽略 ${from}`);
+      continue;
+    }
+    if (consolidations.length >= 3) {
+      errors.push(`consolidations 超过分阶段上限 3 组，忽略 ${from} → ${into}`);
+      continue;
+    }
+    seenSources.add(from);
+    consolidations.push({ from, into, reason: String(raw?.reason ?? '').trim() });
+  }
+
+  const prunings = [];
+  const prunedSeen = new Set();
+  for (const raw of Array.isArray(outline.prunings) ? outline.prunings : []) {
+    const name = String(raw?.name ?? '').trim();
+    if (!name)
+      continue;
+    if (prunedSeen.has(name)) {
+      errors.push(`prunings 里 ${name} 出现多次，只保留第一条`);
+      continue;
+    }
+    prunedSeen.add(name);
+    if (!managedNames.has(name)) {
+      errors.push(`prunings.name=${name} 不在本插件管理的技能清单里，忽略`);
+      continue;
+    }
+    const absorbedInto = String(raw?.absorbed_into ?? '').trim();
+    if (absorbedInto !== '' && !allowedTarget(absorbedInto)) {
+      errors.push(`prunings.${name} 的 absorbed_into=${absorbedInto} 不是现有技能或本次将新建的伞式技能，忽略`);
+      continue;
+    }
+    prunings.push({ name, reason: String(raw?.reason ?? '').trim(), absorbedInto });
+  }
+
+  let authoredAttempts = 0;
+  let authoredOk = 0;
+  const newUmbrellas = [];
+  const createdNames = new Set();
+  for (const umbrella of umbrellaOutlines) {
+    authoredAttempts += 1;
+    const result = await stage(
+      buildUmbrellaBodyPrompt({ umbrella }),
+      '（上次输出超过 token 上限被截断。本次只为当前这一个伞式技能写正文，压缩到约 2000 字符以内，只输出 {"body":"..."} 并确保 JSON 完整闭合。）',
+    );
+    if (result.error || result.truncated) {
+      errors.push(`new_umbrellas.${umbrella.name} 正文生成失败：${result.error ?? '输出被截断'}`);
+      continue;
+    }
+    const bodyPayload = extractJSON(result.text);
+    if (!bodyPayload || typeof bodyPayload.body !== 'string' || bodyPayload.body.trim() === '') {
+      errors.push(`new_umbrellas.${umbrella.name} 正文不是合法的 body JSON`);
+      continue;
+    }
+    newUmbrellas.push({ ...umbrella, body: bodyPayload.body.trim() });
+    createdNames.add(umbrella.name);
+    authoredOk += 1;
+  }
+
+  const finalConsolidations = [];
+  const umbrellaByName = new Map(newUmbrellas.map((u) => [u.name, u]));
+  const sourceByName = new Map(managed.map((s) => [s.name, s]));
+  for (const consolidation of consolidations) {
+    if (proposedNames.has(consolidation.into) && !createdNames.has(consolidation.into)) {
+      errors.push(`合并 ${consolidation.from} → ${consolidation.into} 已跳过：新伞正文未生成`);
+      continue;
+    }
+    authoredAttempts += 1;
+    const source = { ...(sourceByName.get(consolidation.from) ?? { name: consolidation.from }), reason: consolidation.reason };
+    const target = umbrellaByName.get(consolidation.into)
+      ?? { name: consolidation.into, description: store.readSkill(consolidation.into)?.description ?? '' };
+    const result = await stage(
+      buildConsolidationSectionPrompt({ source, target }),
+      '（上次输出超过 token 上限被截断。本次只为当前这一组合并写一个小节，压缩到约 1000 字符以内，只输出 {"section":"..."} 并确保 JSON 完整闭合。）',
+    );
+    if (result.error || result.truncated) {
+      errors.push(`合并 ${consolidation.from} → ${consolidation.into} 小节生成失败：${result.error ?? '输出被截断'}`);
+      continue;
+    }
+    const sectionPayload = extractJSON(result.text);
+    if (!sectionPayload || typeof sectionPayload.section !== 'string') {
+      errors.push(`合并 ${consolidation.from} → ${consolidation.into} 小节不是合法的 section JSON`);
+      continue;
+    }
+    finalConsolidations.push({ ...consolidation, section: sectionPayload.section.trim() });
+    authoredOk += 1;
+  }
+
+  if (authoredAttempts > 0 && authoredOk === 0)
+    return { ok: false, error: `分阶段合并计划未能生成可用正文：${errors.at(-1) ?? '模型未返回可用的 body/section'}`, plan: null, metrics };
+
+  const finalPrunings = [];
+  const orphanPrunings = [];
+  for (const pruning of prunings) {
+    if (pruning.absorbedInto === '') {
+      orphanPrunings.push(pruning);
+      errors.push(`prunings.${pruning.name} 没有 absorbed_into，交给确定性老化通道处理`);
+      continue;
+    }
+    if (proposedNames.has(pruning.absorbedInto) && !createdNames.has(pruning.absorbedInto)) {
+      errors.push(`prunings.${pruning.name} 已跳过：并入目标 ${pruning.absorbedInto} 的新伞正文未生成`);
+      continue;
+    }
+    finalPrunings.push(pruning);
+  }
+
+  return {
+    ok: true,
+    error: '',
+    plan: {
+      consolidations: finalConsolidations,
+      prunings: finalPrunings,
+      newUmbrellas,
+      orphanPrunings,
+      errors,
+      stagedFallback: true,
+    },
+    metrics,
+  };
+}
+
 /**
  * Run the LLM consolidation pass and return a *plan* (nothing is written).
  * @returns {Promise<{ok:boolean,error?:string,plan:object}>}
@@ -171,8 +406,21 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     usage: usage ? { ...usage } : undefined,
     truncated: truncated === true,
   };
-  if (error)
+  if (error) {
+    if (truncated === true) {
+      const staged = await planConsolidationStaged(store, config, { llm, provider, model, signal, managed });
+      addModelMetrics(metrics, staged.metrics);
+      if (staged.ok)
+        return { ok: true, error: '', plan: staged.plan, metrics };
+      return {
+        ok: false,
+        error: `${error}（attempts=${attempts}）；分阶段合并计划失败：${staged.error}`,
+        plan: null,
+        metrics,
+      };
+    }
     return { ok: false, error: `${error}（attempts=${attempts}）`, plan: null, metrics };
+  }
   const parsed = extractJSON(text);
   if (parsed === null)
     return { ok: false, error: `模型输出不是可解析的 JSON（truncated=${truncated === true}）`, plan: null, metrics };

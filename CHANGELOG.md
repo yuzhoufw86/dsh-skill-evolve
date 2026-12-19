@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-19
+
+### Fixed
+
+- Curator consolidation no longer loses the whole plan when a single combined
+  model response hits the output limit and its retry is still truncated. It
+  first asks for a small decisions-only outline (up to 2 umbrellas and 3 merge
+  groups), then asks for each umbrella body and each new section in a separate
+  JSON response. The normal all-in-one plan remains the first attempt.
+- A failed or truncated item is skipped with a diagnostic instead of aborting
+  independent merges, and merges/prunings into an umbrella whose body was not
+  generated are skipped. Existing sources are not archived by the skipped plan.
+  Telemetry counts the staged calls as one logical curation call and aggregates
+  their attempts and token usage, while keeping the recovered truncation visible.
+- Model calls can receive stage-specific guidance for the retry after a
+  truncated response, so each staged call asks only for its own compact JSON
+  body or section. The consolidation prompts also encourage compact output.
+
 ## [0.6.0] - 2026-12-18
 
 First public release, published as `dsh-skill-evolve-plugin`. The in-DSH plugin

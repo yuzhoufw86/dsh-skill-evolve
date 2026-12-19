@@ -14,13 +14,13 @@ The npm package is `dsh-skill-evolve-plugin`. The in-DSH plugin id, `managed_by`
 
 ## Installation
 
-After the package is published to npm:
+Install the published GitHub Release tarball:
 
 ```sh
-dsh plugin --profile <profile> add dsh-skill-evolve-plugin
+dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.1/dsh-skill-evolve-plugin-0.6.1.tgz"
 ```
 
-You can also install a published GitHub Release tarball with `dsh plugin --profile <profile> add <tarball-url>`.
+Use `dsh plugin --profile <profile> add <tarball-url>` for future Release tarballs. The package is not yet published to npm.
 
 From a local checkout, use **Plugins → Add plugin** (or `plugin_manager` `install_bundle` with the absolute package directory). The bundle's `cordis.patch.yml` inserts one plugin row with id `dsh-skill-evolve` and name `dsh-skill-evolve-plugin`; restart or reload the profile if your DSH version asks for it.
 
@@ -153,7 +153,7 @@ The model only returns JSON proposals and never touches the filesystem. Validati
 ## Development and verification
 
 ```sh
-npm test                    # built-in node:test suite: 45 tests in 4 files
+npm test                    # built-in node:test suite: 47 tests in 4 files
 npm run eval -- --logs <logsRoot>
 npm pack --dry-run
 ```

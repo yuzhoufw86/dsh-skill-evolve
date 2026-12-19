@@ -225,6 +225,7 @@ export async function callModelResilient(llm, options, {
   retries = 1,
   expectJSON = true,
   maxTokensCap = 8192,
+  truncationHint = '（上次输出超过 token 上限被截断。本次只保留最重要的 1–2 个技能，并确保 JSON 完整闭合。）',
 } = {}) {
   let current = { ...options };
   let last = { text: '', error: undefined, truncated: false };
@@ -258,7 +259,9 @@ export async function callModelResilient(llm, options, {
       current = {
         ...current,
         maxTokens: Math.min(maxTokensCap, base * 2),
-        prompt: `${current.prompt}\n\n（上次输出超过 token 上限被截断。本次只保留最重要的 1–2 个技能，并确保 JSON 完整闭合。）`,
+        prompt: `${current.prompt}\n\n${typeof truncationHint === 'string' && truncationHint.trim() !== ''
+          ? truncationHint
+          : '（上次输出超过 token 上限被截断。本次缩短输出并确保 JSON 完整闭合。）'}`,
       };
     } else if (!last.error) {
       current = {

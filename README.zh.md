@@ -21,17 +21,13 @@ npm 包名为 `dsh-skill-evolve-plugin`；DSH 内部插件 id、`managed_by` 标
 
 ## 安装
 
-包发布到 npm 后：
+安装已上传的 GitHub Release tarball：
 
 ```sh
-dsh plugin --profile <profile> add dsh-skill-evolve-plugin
+dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.1/dsh-skill-evolve-plugin-0.6.1.tgz"
 ```
 
-也可以安装已上传的 GitHub Release tarball：
-
-```sh
-dsh plugin --profile <profile> add <tarball-url>
-```
+后续版本的 GitHub Release tarball 可用 `dsh plugin --profile <profile> add <tarball-url>` 安装。该包尚未发布到 npm。
 
 本地源码目录可通过 DSH 的 **插件 → 添加插件**（或 `plugin_manager` 的 `install_bundle`，
 传入包的绝对目录）安装。bundle 的 `cordis.patch.yml` 只插入一行：id 为 `dsh-skill-evolve`，
@@ -233,7 +229,7 @@ name 为 `dsh-skill-evolve-plugin`；如你的 DSH 版本需要，请重启或�
 ## 开发与验证
 
 ```sh
-npm test                    # 内置 node:test 测试套件：4 个文件，共 45 个测试
+npm test                    # 内置 node:test 测试套件：4 个文件，共 47 个测试
 npm run eval -- --logs <logsRoot>
 npm pack --dry-run
 ```

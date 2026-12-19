@@ -180,6 +180,7 @@ export function buildConsolidationPrompt({ managedSkills = [] } = {}) {
     '你是 DSH 的技能库策展器。目标：让技能库收敛为类级伞式技能，而不是持续增生的窄技能。',
     '只允许对下面列出的受管技能提出合并/归档；pinned 或 cron 绑定的技能绝不归档。',
     '请提出一个合并计划：可新建类级伞式技能（new_umbrellas），把窄技能的稳定内容写入伞式技能的新小节（consolidations），并在确有必要时剪枝（prunings）。',
+    '为避免单次输出过长而截断：最多提出 2 个 new_umbrellas 和 3 组 consolidations，只选择最有复用价值的合并；每个 body 或 section 都写得紧凑，优先保留可执行步骤和验证，不要复制整篇原文或空泛模板。',
     '不要只因为使用次数为 0 就剪枝；需要合并时给出具体的 section 内容以及 absorbed_into。',
     '只输出一个 JSON 对象，不要输出 Markdown 代码围栏或解释文字。格式：',
     '{',
@@ -194,11 +195,76 @@ export function buildConsolidationPrompt({ managedSkills = [] } = {}) {
   ].join('\n');
 }
 
+/**
+ * First stage of the bounded consolidation fallback: decision-only outline.
+ * Bodies and sections are authored one item per model call so a single large
+ * JSON response can no longer truncate the whole plan.
+ */
+export function buildConsolidationOutlinePrompt({ managedSkills = [] } = {}) {
+  const inventory = managedSkills.map((s) => {
+    const category = s.data?.category ? `；分类 ${s.data.category}` : '';
+    return `- ${s.name}：${s.description || '(无描述)'}（${s.bytes ?? 0} 字符；使用 ${s.useCount ?? 0} 次${category}）`;
+  }).join('\n');
+  return [
+    '你是 DSH 的技能库策展器。这是分阶段合并的第一步：只做合并决策，不撰写任何正文或小节。',
+    '只允许对下面列出的受管技能提出合并/归档；pinned 或 cron 绑定的技能绝不归档。',
+    '最多提出 2 个 new_umbrellas 和 3 组 consolidations，只保留最有复用价值的合并；不需要合并或多个候选优先级不足时宁可少提。',
+    '不要只因为使用次数为 0 就剪枝；需要剪枝时 absorbed_into 必须指向已存在的受管技能或本次将新建的伞式技能。',
+    '本阶段不要输出 body 或 section 字段，正文会在后续步骤单独生成。只输出一个 JSON 对象，不要输出 Markdown 代码围栏或解释文字。格式：',
+    '{',
+    '  "new_umbrellas": [{ "name": "umbrella-name", "description": "一句话描述", "reason": "..." }],',
+    '  "consolidations": [{ "from": "narrow-skill", "into": "umbrella-name", "reason": "..." }],',
+    '  "prunings": [{ "name": "obsolete-skill", "reason": "...", "absorbed_into": "umbrella-name" }]',
+    '}',
+    '没有可合并项时返回空数组。不要输出除 JSON 之外的任何内容。',
+    '',
+    '## 受管技能清单',
+    wrapUntrusted('managed-skills', inventory || '（无）'),
+  ].join('\n');
+}
+
+/** Second-stage authoring prompt for exactly one umbrella body. */
+export function buildUmbrellaBodyPrompt({ umbrella = {} } = {}) {
+  const metadata = {
+    name: umbrella.name ?? '',
+    description: umbrella.description ?? '',
+    reason: umbrella.reason ?? '',
+  };
+  return [
+    '你是 DSH 技能编辑。为下面这一个新伞式技能撰写完整正文。',
+    '只输出一个 JSON 对象：{"body":"..."}。不要输出 frontmatter、解释文字或 Markdown 代码围栏。',
+    '正文从一级标题开始，写清何时使用、可执行流程与验证方法；只沉淀稳定可复用的做法，不虚构具体项目事实。',
+    '篇幅保持紧凑（建议不超过 3000 字符），优先保证步骤准确、JSON 字符串完整闭合。',
+    '',
+    wrapUntrusted('umbrella-metadata', JSON.stringify(metadata, null, 2)),
+  ].join('\n');
+}
+
+/** Second-stage authoring prompt for exactly one appended section. */
+export function buildConsolidationSectionPrompt({ source = {}, target = {} } = {}) {
+  const metadata = {
+    source: { name: source.name ?? '', description: source.description ?? '' },
+    target: { name: target.name ?? '', description: target.description ?? '' },
+    reason: source.reason ?? '',
+  };
+  return [
+    '你是 DSH 技能编辑。下面这一组技能合并会把源技能归档，并把一段新的小节追加到目标技能末尾。',
+    '只输出一个 JSON 对象：{"section":"..."}。不要输出解释文字或 Markdown 代码围栏。',
+    'section 必须以二级标题（## ）开头，只提炼源技能中值得保留的稳定流程、判据与验证；不要重复整篇源技能，不要输出 frontmatter。',
+    '篇幅保持紧凑（建议不超过 1800 字符），优先保证内容可执行且 JSON 字符串完整闭合。',
+    '',
+    wrapUntrusted('consolidation-metadata', JSON.stringify(metadata, null, 2)),
+  ].join('\n');
+}
+
 export default {
   buildProposalPrompt,
   buildLearnPrompt,
   buildSourceLearnPrompt,
   buildImprovePrompt,
   buildConsolidationPrompt,
+  buildConsolidationOutlinePrompt,
+  buildUmbrellaBodyPrompt,
+  buildConsolidationSectionPrompt,
   buildMaintenancePrompt,
 };

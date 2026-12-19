@@ -55,13 +55,15 @@ function fixture() {
   return { root, skillsRoot, logsRoot, store, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-function fakeCtx({ stream = [], onStream = null } = {}) {
+function fakeCtx({ stream = [], streams = null, onStream = null } = {}) {
+  let streamIndex = 0;
   const llm = {
     listProviders: () => [{ id: 'commandcode' }],
     listModels: async () => [{ id: 'fixture/model', name: 'Fixture' }],
     stream: async function* (request) {
       onStream?.(request);
-      for (const chunk of stream) yield chunk;
+      const chunksToYield = streams ? streams[streamIndex++] ?? [] : stream;
+      for (const chunk of chunksToYield) yield chunk;
     },
   };
   const ctx = {
@@ -79,6 +81,13 @@ function chunks(payload, usage = { inputTokens: 100, outputTokens: 50, totalToke
     { type: 'text-delta', text: JSON.stringify(payload) },
     { type: 'usage', usage },
     { type: 'finish', reason: { kind: 'stop' } },
+  ];
+}
+
+function truncatedChunks(text = '{"new_umbrellas":[{"name":"cut') {
+  return [
+    { type: 'text-delta', text },
+    { type: 'finish', reason: { kind: 'max-tokens' } },
   ];
 }
 
@@ -271,5 +280,102 @@ test('consolidation respects the shared daily budget; manual curate records tele
     const telemetryOut = await status.execute({ detail: 'telemetry' }, {});
     assert.match(telemetryOut.report, /manual-curate:consolidate/);
     assert.match(telemetryOut.report, /合并策展: budget-exceeded/);
+  } finally { f.cleanup(); }
+});
+
+test('truncated consolidation falls back to bounded outline and per-item authoring', async () => {
+  const f = fixture();
+  try {
+    seedSkills(f.store);
+    const outline = {
+      new_umbrellas: [{ name: 'fixture-umbrella', description: 'Umbrella for fixture workflows', reason: 'group fixtures' }],
+      consolidations: [{ from: 'alpha-workflow', into: 'fixture-umbrella', reason: 'same domain' }],
+      prunings: [{ name: 'prune-workflow', absorbed_into: 'fixture-umbrella', reason: 'absorbed by umbrella' }],
+    };
+    const requests = [];
+    const fc = fakeCtx({
+      streams: [
+        truncatedChunks(),
+        truncatedChunks(),
+        chunks(outline, { inputTokens: 100, outputTokens: 40, totalTokens: 140 }),
+        chunks({ body: UMBRELLA_BODY }, { inputTokens: 120, outputTokens: 120, totalTokens: 240 }),
+        chunks({ section: '## Alpha workflow\n\n1. Run the alpha fixture.\n2. Verify its marker.' }, { inputTokens: 130, outputTokens: 30, totalTokens: 160 }),
+      ],
+      onStream: (request) => {
+        requests.push(request.messages.flatMap((m) => m.content.map((part) => part.text ?? '')).join('\n'));
+      },
+    });
+    const config = baseConfig(f, { autoCurateApply: true, consolidate: true });
+    const curator = new AutoCurator({ ctx: fc.ctx, store: f.store, config, logger: fc.ctx.logger });
+    const result = await curator.maybeRun({ force: true });
+
+    assert.equal(result.consolidation.status, 'applied');
+    assert.deepEqual(result.consolidation.planned, { newUmbrellas: 1, consolidations: 1, prunings: 1 });
+    assert.equal(result.consolidation.appliedFailures.length, 0);
+    assert.equal(requests.length, 5, '2 truncated full-plan attempts + outline + one body + one section');
+    assert.match(requests[2], /只做合并决策/);
+    assert.match(requests[3], /为下面这一个新伞式技能撰写完整正文/);
+    assert.match(requests[4], /只输出一个 JSON 对象：\{"section":"\.\.\."\}/);
+
+    const umbrella = f.store.readSkill('fixture-umbrella');
+    assert.ok(umbrella);
+    assert.match(umbrella.raw, /## Alpha workflow/);
+    assert.match(umbrella.raw, /Verify its marker/);
+    assert.equal(f.store.readSkill('alpha-workflow'), null);
+    assert.equal(f.store.readSkill('prune-workflow'), null);
+
+    const t = f.store.state.telemetry;
+    assert.equal(t.calls, 1, 'all staged requests are one logical curation call');
+    assert.equal(t.failures, 0);
+    assert.equal(t.retries, 4);
+    assert.equal(t.tokens.input >= 350, true);
+    assert.equal(t.tokens.output >= 190, true);
+    assert.equal(t.tokens.total >= 540, true);
+    assert.equal(t.recent.at(-1).attempts, 5);
+    assert.equal(t.recent.at(-1).truncated, true, 'telemetry keeps the recovered truncation visible');
+    assert.equal(t.recent.at(-1).error, undefined);
+  } finally { f.cleanup(); }
+});
+
+test('bounded consolidation skips a failed umbrella and still applies safe independent merges', async () => {
+  const f = fixture();
+  try {
+    seedSkills(f.store);
+    const outline = {
+      new_umbrellas: [{ name: 'unavailable-umbrella', description: 'New umbrella whose body will be cut', reason: 'group fixtures' }],
+      consolidations: [
+        { from: 'alpha-workflow', into: 'unavailable-umbrella', reason: 'target body failed' },
+        { from: 'beta-workflow', into: 'prune-workflow', reason: 'independent merge into existing target' },
+      ],
+      prunings: [{ name: 'packaged-workflow', absorbed_into: 'unavailable-umbrella', reason: 'must not archive without its umbrella' }],
+    };
+    const fc = fakeCtx({
+      streams: [
+        truncatedChunks(),
+        truncatedChunks(),
+        chunks(outline),
+        truncatedChunks('{"body":"# Unfinished umbrella'),
+        truncatedChunks('{"body":"# Still unfinished umbrella'),
+        chunks({ section: '## Beta workflow\n\n1. Run the beta fixture.' }),
+      ],
+    });
+    const config = baseConfig(f, { autoCurateApply: true, consolidate: true });
+    const curator = new AutoCurator({ ctx: fc.ctx, store: f.store, config, logger: fc.ctx.logger });
+    const result = await curator.maybeRun({ force: true });
+
+    assert.equal(result.consolidation.status, 'applied');
+    assert.deepEqual(result.consolidation.planned, { newUmbrellas: 0, consolidations: 1, prunings: 0 });
+    assert.equal(result.consolidation.appliedFailures.length, 0);
+    assert.equal(result.consolidation.appliedActions.length, 1);
+    assert.equal(result.consolidation.appliedActions[0].op, 'merge');
+    const lines = result.consolidation.lines.join('\n');
+    assert.match(lines, /unavailable-umbrella 正文生成失败/);
+    assert.match(lines, /合并 alpha-workflow → unavailable-umbrella 已跳过/);
+    assert.match(lines, /prunings\.packaged-workflow 已跳过/);
+    assert.equal(f.store.readSkill('unavailable-umbrella'), null);
+    assert.ok(f.store.readSkill('alpha-workflow'), 'source of the failed umbrella must remain intact');
+    assert.ok(f.store.readSkill('packaged-workflow'), 'pruning into a missing umbrella must be skipped');
+    assert.match(f.store.readSkill('prune-workflow').raw, /## Beta workflow/);
+    assert.equal(f.store.readSkill('beta-workflow'), null);
   } finally { f.cleanup(); }
 });
