@@ -119,6 +119,26 @@ test('store creates a native SKILL.md, rewrites it with backups, rolls back and 
   } finally { f.cleanup(); }
 });
 
+test('store does not append a section that already exists verbatim (dedupe repeated section patches)', () => {
+  const f = fixture();
+  try {
+    f.store.createSkill({ name: 'fixture-dedupe', description: 'Dedupe fixture', body: BODY });
+    const section = '## Preflight\n- 校验必填参数与路径存在性。\n- 补丁类调用先读取目标上下文确认唯一匹配。\n';
+    const one = f.store.patchSkill({ name: 'fixture-dedupe', section });
+    const raw1 = readFileSync(one.path, 'utf8');
+    assert.equal(raw1.split('## Preflight').length - 1, 1, 'section present once after first patch');
+    // Re-applying the identical section must not create a duplicate block.
+    f.store.patchSkill({ name: 'fixture-dedupe', section });
+    const raw2 = readFileSync(one.path, 'utf8');
+    assert.equal(raw2.split('## Preflight').length - 1, 1, 're-applying identical section must not duplicate it');
+    // Compare the body only: the frontmatter updated_at timestamp legitimately
+    // changes on the second (no-op) patch even though the body is unchanged.
+    const body1 = raw1.split('---').slice(2).join('---');
+    const body2 = raw2.split('---').slice(2).join('---');
+    assert.equal(body2, body1, 'no-op duplicate patch leaves the body unchanged');
+  } finally { f.cleanup(); }
+});
+
 test('store refuses mutation of skills it does not own', () => {
   const f = fixture();
   try {

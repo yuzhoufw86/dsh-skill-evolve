@@ -811,8 +811,13 @@ export class SkillStore {
       const at = nextBody.indexOf(edit.old_text);
       nextBody = nextBody.slice(0, at) + edit.new_text + nextBody.slice(at + edit.old_text.length);
     }
-    if (addition !== '')
-      nextBody = `${nextBody.replace(/\s*$/, '\n')}\n${addition}\n`;
+    if (addition !== '') {
+      // Dedupe before appending: if the proposed section already exists in the
+      // body as the exact same contiguous block, appending it again would only
+      // create a verbatim duplicate (repeated section-patch symptom). Skip.
+      if (countOccurrences(nextBody, addition) === 0)
+        nextBody = `${nextBody.replace(/\s*$/, '\n')}\n${addition}\n`;
+    }
     let nextRaw;
     if (front !== '') {
       const updates = { updated_at: now };

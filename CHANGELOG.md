@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.2] - 2026-12-20
+
+### Fixed
+
+- Re-applying a `section` addition to an already-managed skill no longer creates
+  a verbatim duplicate block. `#patchSkillLocked` now dedupes before appending:
+  if the exact proposed section already exists anywhere in the body, the
+  duplicate patch is a no-op instead of appending the same block again. This
+  fixes the repeated section-patch symptom where skills accumulated identical
+  `## ...` blocks after multiple auto-evolve proposals.
+
 ## [0.6.1] - 2026-12-19
 
 ### Fixed
