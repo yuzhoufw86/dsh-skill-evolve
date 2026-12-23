@@ -15,6 +15,8 @@ import { dirname, join, resolve } from 'node:path';
 
 export const PLUGIN_ID = 'dsh-skill-evolve';
 export const MAX_SKILL_CHARS = 16000;
+/** Hard ceiling on top-level `## ` sections in one managed skill. */
+export const MAX_SKILL_SECTIONS = 24;
 export const DEFAULT_MAX_DESCRIPTION = 60;
 // Must be a valid DSH skill name, not merely a filesystem-safe name. DSH's
 // skill provider rejects underscores and consecutive hyphens, so a skill
@@ -82,6 +84,186 @@ export function descriptionSimilarity(a, b) {
       shared += 1;
   const union = left.size + right.size - shared;
   return union === 0 ? 0 : shared / union;
+}
+
+/**
+ * Section-level similarity thresholds for the guard on `patchSkill` section
+ * appends. Calibrated on the historical tool-call-reliability edits: the
+ * duplicated "Repeated-Call Stop Rule" family lands at a body-trigram
+ * containment of 0.33–0.42 and the paraphrased "Repeated Read and Patch
+ * Loops / Loop Guard" pair at 0.25 with a similar heading, while a genuine
+ * deepening of an existing "Verification" section stays around 0.21 even
+ * when the heading is identical. Only the section body (heading line
+ * removed) is compared.
+ */
+export const SECTION_DUPLICATE_CONTAINMENT = 0.33;
+export const SECTION_DUPLICATE_HEADING = 0.35;
+export const SECTION_WEAK_CONTAINMENT = 0.25;
+export const SECTION_WEAK_HEADING = 0.5;
+export const SECTION_DUPLICATE_MIN_GRAMS = 24;
+
+/** Text of one section without its `## ` heading line, for body-only similarity. */
+function sectionBodyText(sectionText) {
+  return String(sectionText ?? '').replace(/^##[^\n]*\n?/, '');
+}
+
+/** Split a skill body into top-level `## ` sections (heading + body). */
+export function parseTopSections(body) {
+  const text = String(body ?? '').replace(/\r\n/g, '\n');
+  const sections = [];
+  const heads = [];
+  // Walk line by line so `##` inside fenced code samples is never mistaken
+  // for a real top-level section.
+  let offset = 0;
+  let fence = null;
+  for (const line of text.split('\n')) {
+    const fenceMatch = line.match(/^\s*(```|~~~)/);
+    if (fenceMatch) {
+      if (fence === null)
+        fence = fenceMatch[1];
+      else if (fenceMatch[1] === fence)
+        fence = null;
+      offset += line.length + 1;
+      continue;
+    }
+    if (fence === null) {
+      const match = line.match(/^##\s+(.+?)\s*#*\s*$/);
+      if (match)
+        heads.push({ index: offset, title: match[1].trim() });
+    }
+    offset += line.length + 1;
+  }
+  if (heads.length === 0) {
+    const trimmed = text.trim();
+    if (trimmed !== '')
+      sections.push({ title: '', text: trimmed });
+    return sections;
+  }
+  const leading = text.slice(0, heads[0].index).trim();
+  if (leading !== '')
+    sections.push({ title: '', text: leading });
+  for (let i = 0; i < heads.length; i += 1) {
+    const end = i + 1 < heads.length ? heads[i + 1].index : text.length;
+    sections.push({
+      title: heads[i].title,
+      text: text.slice(heads[i].index, end).trim(),
+    });
+  }
+  return sections;
+}
+
+function compactForSimilarity(text) {
+  return String(text ?? '').toLowerCase().normalize('NFKC')
+    .replace(/[\s`#>*_\-—–:：;；,，.。!！?？"'“”‘’()（）\[\]【】|/\\]+/g, '');
+}
+
+function charTrigrams(text) {
+  const set = new Set();
+  for (let i = 0; i + 2 < text.length; i += 1)
+    set.add(text.slice(i, i + 3));
+  return set;
+}
+
+function headingTokens(title) {
+  return String(title ?? '').toLowerCase().normalize('NFKC')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+}
+
+function setJaccard(left, right) {
+  if (left.size === 0 || right.size === 0)
+    return 0;
+  let shared = 0;
+  for (const item of left)
+    if (right.has(item))
+      shared += 1;
+  return shared / (left.size + right.size - shared);
+}
+
+export function sectionHeadingSimilarity(a, b) {
+  const leftTokens = new Set(headingTokens(a));
+  const rightTokens = new Set(headingTokens(b));
+  if (leftTokens.size === 0 || rightTokens.size === 0)
+    return 0;
+  const tokenJaccard = setJaccard(leftTokens, rightTokens);
+  const leftGrams = charTrigrams(compactForSimilarity(a));
+  const rightGrams = charTrigrams(compactForSimilarity(b));
+  let shared = 0;
+  for (const gram of leftGrams)
+    if (rightGrams.has(gram))
+      shared += 1;
+  const minimum = Math.min(leftGrams.size, rightGrams.size);
+  const trigramContainment = minimum === 0 ? 0 : shared / minimum;
+  return Math.max(tokenJaccard, tokenJaccard * 0.5 + trigramContainment * 0.5);
+}
+
+function rounded(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * Find an existing top-level section that already covers a proposed appended
+ * section (near-duplicate wording included). Returns match details or null.
+ */
+export function findNearDuplicateSection(existingBody, addition) {
+  const existing = parseTopSections(existingBody);
+  const incoming = parseTopSections(addition);
+  let best = null;
+  for (const candidate of incoming) {
+    const candidateGrams = charTrigrams(compactForSimilarity(sectionBodyText(candidate.text)));
+    if (candidateGrams.size === 0)
+      continue;
+    for (const old of existing) {
+      if (old.title === '' || candidate.title === '')
+        continue;
+      const oldGrams = charTrigrams(compactForSimilarity(sectionBodyText(old.text)));
+      if (oldGrams.size === 0)
+        continue;
+      let shared = 0;
+      for (const gram of candidateGrams)
+        if (oldGrams.has(gram))
+          shared += 1;
+      const containment = shared / Math.min(candidateGrams.size, oldGrams.size);
+      const headingSim = sectionHeadingSimilarity(candidate.title, old.title);
+      // Empirical bands (see the thresholds comment above): every historical
+      // duplicate pair sits at containment >= 0.25 with heading similarity
+      // >= 0.40, while the genuine Verification deepening sits at ~0.21 with
+      // an identical heading. Containment is the primary signal; heading
+      // similarity only has to clear a low floor so same-topic paraphrases
+      // ("Repeated Read and Patch Loops" vs "... Loop Guard") are caught and
+      // differently-named workflow sections sharing generic numbered-prose
+      // trigrams are not. Very short sections carry too few trigrams for the
+      // ratio to mean anything, so long enough bodies only.
+      const comparable = Math.min(candidateGrams.size, oldGrams.size) >= SECTION_DUPLICATE_MIN_GRAMS;
+      const nearDuplicate = comparable
+        && ((containment >= SECTION_DUPLICATE_CONTAINMENT && headingSim >= SECTION_DUPLICATE_HEADING)
+          || (containment >= SECTION_WEAK_CONTAINMENT && headingSim >= SECTION_WEAK_HEADING));
+      if (!nearDuplicate)
+        continue;
+      const score = containment + headingSim;
+      if (best === null || score > best.score) {
+        best = {
+          score,
+          title: old.title,
+          incomingTitle: candidate.title,
+          containment: rounded(containment),
+          headingSimilarity: rounded(headingSim),
+        };
+      }
+    }
+  }
+  if (best === null)
+    return null;
+  return {
+    title: best.title,
+    incomingTitle: best.incomingTitle,
+    containment: best.containment,
+    headingSimilarity: best.headingSimilarity,
+  };
+}
+
+function topSectionCount(body) {
+  return parseTopSections(body).filter((section) => section.title !== '').length;
 }
 
 /** Timestamp safe for use inside a file or directory name. */
@@ -350,9 +532,29 @@ export class SkillStore {
           mine[name] = left;
         continue;
       }
-      const leftAt = Date.parse(left.lastActivityAt ?? left.createdAt ?? 0) || 0;
-      const rightAt = Date.parse(right.lastActivityAt ?? right.createdAt ?? 0) || 0;
-      const [newer, older] = rightAt >= leftAt ? [right, left] : [left, right];
+      // Archiving/restoring is a state transaction at its own timestamp. An
+      // archived record that was renamed out of the skills root keeps its old
+      // activity stamp, so comparing activity alone let a stale in-memory
+      // 'active' copy resurrect it on the next save. Prefer the record whose
+      // transaction is newer, and on an exact tie prefer the archived copy.
+      const stateAt = (rec) => {
+        const activity = Date.parse(rec.lastActivityAt ?? rec.createdAt ?? 0) || 0;
+        const archived = rec.state === 'archived' ? (Date.parse(rec.archivedAt ?? 0) || 0) : 0;
+        return Math.max(activity, archived);
+      };
+      const leftAt = stateAt(left);
+      const rightAt = stateAt(right);
+      let newer;
+      let older;
+      if (rightAt > leftAt) {
+        [newer, older] = [right, left];
+      } else if (leftAt > rightAt) {
+        [newer, older] = [left, right];
+      } else if (left.state === 'archived' && right.state !== 'archived') {
+        [newer, older] = [left, right];
+      } else {
+        [newer, older] = [right, left];
+      }
       const merged = {
         ...older,
         ...newer,
@@ -815,8 +1017,28 @@ export class SkillStore {
       // Dedupe before appending: if the proposed section already exists in the
       // body as the exact same contiguous block, appending it again would only
       // create a verbatim duplicate (repeated section-patch symptom). Skip.
-      if (countOccurrences(nextBody, addition) === 0)
+      if (countOccurrences(nextBody, addition) === 0) {
+        // The same symptom recurs with paraphrased headings or wording, which
+        // exact matching never saw. Refuse near-duplicates and further growth
+        // past the section ceiling before a backup/version is written.
+        const duplicate = findNearDuplicateSection(nextBody, addition);
+        if (duplicate !== null) {
+          const error = new Error(`追加的小节「${duplicate.incomingTitle}」与已有小节「${duplicate.title}」内容高度重复（containment=${duplicate.containment}，标题相似度=${duplicate.headingSimilarity}）；拒绝追加，请改写已有小节或先合并重复内容`);
+          error.code = 'SECTION_NEAR_DUPLICATE';
+          error.section = duplicate.title;
+          throw error;
+        }
+        const incomingSections = new Set(parseTopSections(addition).filter((s) => s.title !== '').map((s) => s.title));
+        const existingSections = new Set(parseTopSections(nextBody).filter((s) => s.title !== '').map((s) => s.title));
+        const projected = new Set([...existingSections, ...incomingSections]).size;
+        if (projected > MAX_SKILL_SECTIONS) {
+          const error = new Error(`技能 ${cleanName} 追加后将达到 ${projected} 个二级小节，超过上限 ${MAX_SKILL_SECTIONS}；请改用 edits 改写已有小节或先合并精简`);
+          error.code = 'SKILL_SECTION_LIMIT';
+          error.sectionCount = projected;
+          throw error;
+        }
         nextBody = `${nextBody.replace(/\s*$/, '\n')}\n${addition}\n`;
+      }
     }
     let nextRaw;
     if (front !== '') {
@@ -999,7 +1221,7 @@ export class SkillStore {
       name: cleanName,
       useCount: this.state.skills[cleanName]?.useCount ?? 0,
       createdAt: this.state.skills[cleanName]?.createdAt ?? skill.data?.created_at ?? now,
-      lastActivityAt: this.state.skills[cleanName]?.lastActivityAt ?? now,
+      lastActivityAt: now,
       state: 'archived',
       managedBy: PLUGIN_ID,
       description: skill.description,

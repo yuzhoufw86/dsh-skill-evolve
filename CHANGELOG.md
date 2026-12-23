@@ -3,6 +3,42 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.4] - 2026-12-23
+
+### Fixed
+
+- Section appends now reject **paraphrased near-duplicates** and growth past a
+  section ceiling. `#patchSkillLocked` compares the incoming `##` section with
+  every existing section using a word-trigram containment score plus heading
+  similarity; a block that mostly restates an existing section under a
+  reworded or re-punctuated heading (e.g. `Repeated-Call Stop Rule` vs
+  `Repeated Call Stop Rule`) fails with `SECTION_NEAR_DUPLICATE` before any
+  backup or version is written. A managed skill may hold at most
+  `MAX_SKILL_SECTIONS = 24` named sections; adding past it fails with
+  `SKILL_SECTION_LIMIT`. Very short additions (fewer than 24 word trigrams)
+  are not compared, so ordinary small additions are unaffected. Context: the
+  `tool-call-reliability` umbrella had grown to 37 sections (~33 KB) through
+  repeated rewrites of the same rules (shipped library was condensed to
+  13 sections / ~15.7 KB separately).
+- `#mergeDiskState` no longer lets a stale in-memory `active` copy resurrect an
+  archived skill on the next `saveState()`. Two records are compared by the
+  newer of their last activity and `archivedAt` (ties prefer `archived`);
+  counters such as `useCount` still merge as a union. `#archiveLocked` also
+  refreshes `lastActivityAt`, so the archive transaction post-dates older
+  activity stamps.
+- Curator consolidation: a source already archived by a merge is no longer
+  pruned a second time — that second prune produced the recurring
+  `archive <name>: 技能 <name> 不存在` failure on merge runs. Re-applying the
+  same plan is a no-op for such a source. After the pass, `autoCurator`
+  recounts merges and prunes from the actual skill directories, so the report
+  no longer counts a merged-and-archived source as a failed prune.
+
+### Added
+
+- Regression tests covering paraphrased near-duplicate rejection, the
+  24-section ceiling, stale-active-copy merge protection, and idempotent
+  merge + prune application.
+
 ## [0.6.3] - 2026-12-20
 
 ### Changed

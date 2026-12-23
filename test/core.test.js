@@ -4,7 +4,13 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SkillStore, validateSkillName, validateSupportFilePath } from '../store.js';
+import {
+  SkillStore,
+  validateSkillName,
+  validateSupportFilePath,
+  findNearDuplicateSection,
+  MAX_SKILL_SECTIONS,
+} from '../store.js';
 import { callModel, callModelResilient, extractJSON, resolveModel, validateProposal, applyProposal } from '../propose.js';
 import { buildTools } from '../tools.js';
 import { SignalCollector, buildSessionDigest } from '../signals.js';
@@ -116,6 +122,93 @@ test('store creates a native SKILL.md, rewrites it with backups, rolls back and 
     const again = new SkillStore({ skillsRoot: f.skillsRoot, logsRoot: f.logsRoot });
     assert.equal(again.pendingProposals().length, 1);
     assert.equal(again.managedSkills().length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('store rejects paraphrased near-duplicate sections and growth past the section ceiling', () => {
+  const f = fixture();
+  try {
+    f.store.createSkill({ name: 'fixture-guard', description: 'Guard fixture', body: BODY });
+    const ruleBody = [
+      '- After the same tool call returns identical output twice, stop retrying and change approach.',
+      '- Read only the needed line range before deciding the next command.',
+      '- Summarize the result and move on instead of re-issuing the whole call chain again.',
+    ].join('\n');
+    const first = `## Repeated Call Stop Rule\n\n${ruleBody}\n`;
+    f.store.patchSkill({ name: 'fixture-guard', section: first });
+    // Paraphrased heading, same body: must be refused before any version is written.
+    const versionsBefore = f.store.listVersions('fixture-guard').length;
+    assert.throws(
+      () => f.store.patchSkill({ name: 'fixture-guard', section: `## Repeated-Call Stop Rule\n\n${ruleBody}\n` }),
+      (error) => error.code === 'SECTION_NEAR_DUPLICATE' && error.section === 'Repeated Call Stop Rule',
+    );
+    assert.equal(f.store.listVersions('fixture-guard').length, versionsBefore, 'refused append writes no version');
+    // A different workflow section that happens to share generic trigrams is still accepted.
+    const distinct = '## Unrelated setup workflow\n\n1. Create a temporary directory and isolate the test data.\n2. Compare the final state with the recorded expectation.\n3. Confirm the cleanup succeeds.';
+    assert.equal(findNearDuplicateSection(readFileSync(f.store.readSkill('fixture-guard').file, 'utf8'), distinct), null);
+    f.store.patchSkill({ name: 'fixture-guard', section: distinct });
+
+    // Grow a fresh fixture up to the ceiling; the next distinct append is refused.
+    f.store.createSkill({ name: 'fixture-ceiling', description: 'Ceiling fixture', body: BODY });
+    const existingSections = f.store.readSkill('fixture-ceiling').body.split('\n').filter((line) => /^##\s+/.test(line)).length;
+    for (let i = 0; i < MAX_SKILL_SECTIONS - existingSections; i += 1) {
+      // Every section uses its own disjoint character repertoire so the only
+      // thing under test here is the section-count ceiling.
+      const base = 0x4e00 + i * 17;
+      const block = Array.from({ length: 12 }, (_, k) => String.fromCharCode(base + (k % 5))).join('');
+      f.store.patchSkill({
+        name: 'fixture-ceiling',
+        section: `## Culture ${i}\n\n${block}`,
+      });
+    }
+    assert.throws(
+      () => f.store.patchSkill({
+        name: 'fixture-ceiling',
+        section: '## One culture too many\n\nThis section pushes the skill past the configured ceiling of top level sections.',
+      }),
+      (error) => error.code === 'SKILL_SECTION_LIMIT' && error.sectionCount === MAX_SKILL_SECTIONS + 1,
+    );
+  } finally { f.cleanup(); }
+});
+
+test('state merge never resurrects an archived skill from a stale in-memory active copy', () => {
+  const f = fixture();
+  try {
+    f.store.createSkill({ name: 'merge-victim', description: 'Merge fixture', body: BODY });
+    const staleWriter = new SkillStore({ skillsRoot: f.skillsRoot, logsRoot: f.logsRoot });
+    assert.equal(staleWriter.state.skills['merge-victim'].state, 'active');
+    f.store.archive('merge-victim', 'superseded');
+    // The stale instance only appends a signal, then saves its whole state.
+    staleWriter.addSignal({ at: 1, agentId: 'a', kind: 'tool-failure', signature: 'x', detail: 'x', count: 1 });
+    staleWriter.saveState();
+    const fresh = new SkillStore({ skillsRoot: f.skillsRoot, logsRoot: f.logsRoot });
+    assert.equal(fresh.state.skills['merge-victim'].state, 'archived', 'archived copy wins over stale active record');
+    assert.equal(fresh.readSkill('merge-victim'), null);
+  } finally { f.cleanup(); }
+});
+
+test('curator skips duplicate pruning of a merged source and re-applying is idempotent', async () => {
+  const f = fixture();
+  try {
+    f.store.createSkill({ name: 'merge-target', description: 'Target fixture', body: BODY });
+    f.store.createSkill({ name: 'merge-source', description: 'Source fixture', body: BODY });
+    const plan = {
+      newUmbrellas: [],
+      consolidations: [{ from: 'merge-source', into: 'merge-target', reason: 'overlap', section: '## Merged source checklist\n\n1. Reuse the target workflow steps in order and keep the verification marker.' }],
+      prunings: [{ name: 'merge-source', absorbed_into: 'merge-target', reason: 'already merged' }],
+    };
+    const first = await applyCuratorPlan(f.store, plan, { runtime: { config: {} } });
+    assert.deepEqual(first.failures, [], 'no false failure for the duplicate pruning entry');
+    assert.deepEqual(first.actions.map((a) => a.op), ['merge']);
+    assert.equal(first.skipped.length, 1);
+    assert.match(first.skipped[0].reason, /合并归档/);
+    assert.equal(f.store.readSkill('merge-source'), null);
+    assert.match(readFileSync(f.store.readSkill('merge-target').file, 'utf8'), /## Merged source checklist/);
+
+    const again = await applyCuratorPlan(f.store, plan, { runtime: { config: {} } });
+    assert.deepEqual(again.failures, []);
+    assert.equal(again.actions.length, 0);
+    assert.equal(again.skipped.length >= 1, true, 'retry reports skipped, not failed');
   } finally { f.cleanup(); }
 });
 

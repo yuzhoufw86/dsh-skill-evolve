@@ -257,6 +257,9 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
     seenSources.add(from);
     consolidations.push({ from, into, reason: String(raw?.reason ?? '').trim() });
   }
+  // Sources already scheduled for merge/archival must not also be pruned;
+  // keep only the merge so one plan never lists a skill twice.
+  const mergedOutlineSources = new Set(consolidations.map((c) => c.from));
 
   const prunings = [];
   const prunedSeen = new Set();
@@ -271,6 +274,10 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
     prunedSeen.add(name);
     if (!managedNames.has(name)) {
       errors.push(`prunings.name=${name} 不在本插件管理的技能清单里，忽略`);
+      continue;
+    }
+    if (mergedOutlineSources.has(name)) {
+      errors.push(`prunings.${name} 已列入合并归档，忽略重复的剪枝项`);
       continue;
     }
     const absorbedInto = String(raw?.absorbed_into ?? '').trim();
@@ -339,10 +346,17 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
 
   const finalPrunings = [];
   const orphanPrunings = [];
+  const consolidatedSources = new Set(finalConsolidations.map((c) => c.from));
   for (const pruning of prunings) {
     if (pruning.absorbedInto === '') {
       orphanPrunings.push(pruning);
       errors.push(`prunings.${pruning.name} 没有 absorbed_into，交给确定性老化通道处理`);
+      continue;
+    }
+    // A source that is already being merged/archived above needs no second
+    // pruning pass; counting it twice reported a false "skill does not exist".
+    if (consolidatedSources.has(pruning.name)) {
+      errors.push(`prunings.${pruning.name} 已列入合并归档，忽略重复的剪枝项`);
       continue;
     }
     if (proposedNames.has(pruning.absorbedInto) && !createdNames.has(pruning.absorbedInto)) {
@@ -451,6 +465,7 @@ export async function planConsolidation(store, config, { llm, provider, model, s
   }
 
   const prunedSeen = new Set();
+  const mergedSources = new Set(consolidations.map((c) => c.from));
   for (const p of Array.isArray(parsed.prunings) ? parsed.prunings : []) {
     const name = String(p?.name ?? '').trim();
     if (!name)
@@ -462,6 +477,10 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     prunedSeen.add(name);
     if (!managedNames.has(name)) {
       errors.push(`prunings.name=${name} 不在本插件管理的技能清单里，忽略`);
+      continue;
+    }
+    if (mergedSources.has(name)) {
+      errors.push(`prunings.${name} 已列入合并归档，忽略重复的剪枝项`);
       continue;
     }
     prunings.push({
@@ -489,6 +508,7 @@ export async function planConsolidation(store, config, { llm, provider, model, s
   // job, not the LLM's. Move it to the deterministic candidate list instead
   // of acting on it.
   const orphanPrunings = prunings.filter((p) => p.absorbedInto === '');
+  const consolidatedSources = new Set(consolidations.map((c) => c.from));
   for (const p of orphanPrunings)
     errors.push(`prunings.${p.name} 没有 absorbed_into，交给确定性老化通道处理`);
 
@@ -497,7 +517,9 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     error: '',
     plan: {
       consolidations,
-      prunings: prunings.filter((p) => p.absorbedInto !== ''),
+      // Same skill listed as both a consolidation source and a pruning: the
+      // merge already archives it, so keep only the merge entry.
+      prunings: prunings.filter((p) => p.absorbedInto !== '' && !consolidatedSources.has(p.name)),
       newUmbrellas,
       orphanPrunings,
       errors,
@@ -517,6 +539,7 @@ export async function planConsolidation(store, config, { llm, provider, model, s
 export async function applyCuratorPlan(store, plan, { actor = 'curator', runtime = null } = {}) {
   const actions = [];
   const failures = [];
+  const skipped = [];
   const config = runtime?.config ?? {};
   const protectedNames = new Set(parseProtected(config));
   const assertArchivable = (name, verb) => {
@@ -530,6 +553,8 @@ export async function applyCuratorPlan(store, plan, { actor = 'curator', runtime
     if (isCronBound(skill))
       throw new Error(`技能 ${name} 已 cron 绑定，拒绝${verb}`);
   };
+  const alreadyArchived = (name) => store.readSkill(name) === null
+    && (store.state.skills?.[name]?.state === 'archived' || (store.listArchives(name) ?? []).length > 0);
 
   // 1) new umbrellas first (a consolidation may target one)
   for (const u of plan.newUmbrellas ?? []) {
@@ -550,6 +575,12 @@ export async function applyCuratorPlan(store, plan, { actor = 'curator', runtime
     let before = null;
     let patched = false;
     try {
+      if (alreadyArchived(c.from)) {
+        // A retry or a duplicate pruning entry must not fail: the source is
+        // already out of the live library. Do not touch the umbrella.
+        skipped.push({ op: 'merge', from: c.from, into: c.into, reason: '源技能已归档，跳过重复合并' });
+        continue;
+      }
       assertArchivable(c.from, '合并归档');
       const intoExists = store.readSkill(c.into) !== null;
       if (!intoExists)
@@ -587,6 +618,14 @@ export async function applyCuratorPlan(store, plan, { actor = 'curator', runtime
   // 3) prunings (only those with an absorption target)
   for (const p of plan.prunings ?? []) {
     try {
+      if (plan.consolidations?.some((c) => c.from === p.name && actions.some((a) => a.op === 'merge' && a.from === p.name))) {
+        skipped.push({ op: 'archive', skill: p.name, absorbedInto: p.absorbedInto, reason: '已随合并归档，跳过重复剪枝' });
+        continue;
+      }
+      if (alreadyArchived(p.name)) {
+        skipped.push({ op: 'archive', skill: p.name, absorbedInto: p.absorbedInto, reason: '技能已归档，跳过重复剪枝' });
+        continue;
+      }
       assertArchivable(p.name, '剪枝归档');
       if (typeof p.absorbedInto !== 'string' || p.absorbedInto.trim() === '')
         throw new Error('缺少吸收目标 absorbed_into');
@@ -608,7 +647,7 @@ export async function applyCuratorPlan(store, plan, { actor = 'curator', runtime
     }).catch(() => {});
   }
 
-  return { actions, failures };
+  return { actions, failures, skipped };
 }
 
 /**

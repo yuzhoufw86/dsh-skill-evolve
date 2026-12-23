@@ -240,7 +240,7 @@ export class AutoCurator {
       lines.unshift('状态：仅计划（未修改技能库）');
       return { status: 'planned', summary: plannedText, planned: counts, lines };
     }
-    let applied = { actions: [], failures: [] };
+    let applied = { actions: [], failures: [], skipped: [] };
     const total = (guarded.plan.newUmbrellas?.length ?? 0)
       + (guarded.plan.consolidations?.length ?? 0)
       + (guarded.plan.prunings?.length ?? 0);
@@ -251,8 +251,10 @@ export class AutoCurator {
       });
     }
     const appliedFailures = [...guarded.failures, ...applied.failures];
+    const appliedSkipped = applied.skipped ?? [];
     const failed = applied.actions.length === 0 && appliedFailures.length > 0;
-    const summary = `${plannedText}；执行 ${applied.actions.length} 项，失败 ${appliedFailures.length} 项`;
+    const skippedText = appliedSkipped.length > 0 ? `，幂等跳过 ${appliedSkipped.length} 项` : '';
+    const summary = `${plannedText}；执行 ${applied.actions.length} 项，失败 ${appliedFailures.length} 项${skippedText}`;
     this.store.audit({
       op: 'curator.consolidate-applied',
       skill: '',
@@ -263,9 +265,14 @@ export class AutoCurator {
       status: failed ? 'error' : 'applied',
       summary,
       planned: counts,
-      lines: [`状态：${failed ? '应用失败' : '已自动应用'}（执行 ${applied.actions.length} 项，失败 ${appliedFailures.length} 项）`, ...lines],
+      lines: [
+        `状态：${failed ? '应用失败' : '已自动应用'}（执行 ${applied.actions.length} 项，失败 ${appliedFailures.length} 项${skippedText}）`,
+        ...appliedSkipped.map((s) => `幂等跳过：${s.op} ${s.from ?? s.skill ?? ''}${s.into ? ` → ${s.into}` : ''} — ${s.reason}`),
+        ...lines,
+      ],
       appliedActions: applied.actions,
       appliedFailures,
+      appliedSkipped,
     };
   }
 
