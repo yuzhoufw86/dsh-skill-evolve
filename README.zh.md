@@ -2,13 +2,20 @@
 
 [English](README.md) | 简体中文
 
-DeepSeek Harness 的自进化技能插件。它把可复用的工作流、用户纠正和反复出现的失败修法沉淀为
-普通 DSH 技能（`<skillsRoot>/<name>/SKILL.md`），并支持 references、templates、
-scripts、assets 支持文件。技能以纯 Markdown 保存在 DSH 主目录中，可在 DSH 正常技能目录里看到，
-不是私有数据库中的记录。
+**让技能从真实出错的地方学习，并在改动之后接受检验。**
+
+DeepSeek Harness 的自进化技能插件。它观察一次真实工作中已经产生的信号——反复失败的工具调用、你的纠正、重复出现的工作流——把它们沉淀为经审阅、带版本的普通 DSH 技能更新（`<skillsRoot>/<name>/SKILL.md`，并可带 `references/`、`templates/`、`scripts/`、`assets/` 支持文件）。技能仍是 DSH 主目录里的纯 Markdown，不是私有数据库中的记录。
 
 npm 包名为 `dsh-skill-evolve-plugin`；DSH 内部插件 id、`managed_by` 标记和状态目录仍为
 `dsh-skill-evolve`。
+
+## 为什么选它
+
+- **写盘之后，闭环才走了一半。** 新建或修改技能后，等 agent 下一次真正加载该技能，插件先快照它此前的失败率基线，再观察 30 分钟；失败率达到阈值时，补丁自动回滚到写前备份，新建技能自动归档（可恢复）。结局记为 `stable` 或自动处置，都留存可查。
+- **下一次复盘由会话里的真实信号驱动。** 工具失败、重复调用、失败调用链、用户明确纠正都可触发；同一 agent 连续 3 次失败或你的纠正还会提前触发复盘。`useCount` / `lastUsedAt` 只在 `skill` 工具真正加载技能时递增。
+- **模型只提议，宿主来校验和写盘。** 模型从不直接碰文件系统：它只返回严格 JSON 提案，由宿主校验名称、大小、近重复小节，并做确定性安全检查（提示注入、凭据外传等）。高风险项即使 `autoApply: true` 也会拦截；类似 `eval` 的警告永远要人工显式 `apply`。每次写盘都有版本、备份与审计。
+- **默认克制。** 后台复盘默认开启，但 `autoApply` 默认关闭，提案先等你批准。自动与手动提案共享每日预算（`dailyModelCallLimit: 40`、`dailyTokenBudget: 600000`）和本地遥测，没有分析服务器。
+- **普通文件、可逆策展、离线评测。** 无第三方 npm 依赖、无构建步骤、无原生插件。备份在 `versions/`；旧技能归档只是把目录移进可恢复的 `.skill-evolve/archive/`；`eval.js` 离线回放你自己的审计日志，看哪些写盘生效或被拒、写后结局如何。
 
 ## 环境要求
 

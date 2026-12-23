@@ -2,9 +2,19 @@
 
 English | [简体中文](README.zh.md)
 
-A self-evolving skills plugin for DeepSeek Harness (DSH). It turns reusable workflows, corrections and recurring failure fixes into ordinary DSH skills (`<skillsRoot>/<name>/SKILL.md`, plus optional `references/`, `templates/`, `scripts/` and `assets/` files). Skills remain plain Markdown in your DSH home, not rows in a proprietary database.
+**Skills that learn from what actually went wrong — and get checked after they change.**
+
+A self-evolving skills plugin for DeepSeek Harness (DSH). It watches the signals a working session already produces — a tool call that keeps failing, a correction from you, a repeated workflow — and turns them into reviewed, versioned updates to ordinary DSH skills (`<skillsRoot>/<name>/SKILL.md`, plus optional `references/`, `templates/`, `scripts/` and `assets/` files). Skills remain plain Markdown in your DSH home, not rows in a proprietary database.
 
 The npm package is `dsh-skill-evolve-plugin`. The in-DSH plugin id, `managed_by` marker and state directory remain `dsh-skill-evolve`.
+
+## Why this plugin
+
+- **The write is not the end of the loop.** After a create or patch, the next time the agent actually loads that skill the plugin snapshots the agent's failure baseline and watches it for 30 minutes. If failures reach the configured threshold, a patch is rolled back to its pre-write backup and a newly created skill is auto-archived (recoverable). The outcome — `stable` or automatic action — is recorded in state.
+- **Signals from the session drive the next review.** Tool failures, repeated calls, failing call chains and explicit user corrections can trigger a review, including accelerated reviews after three consecutive failures or a correction in your next message. `useCount` / `lastUsedAt` only advance when the `skill` tool really loads a skill.
+- **The model proposes; the host validates and writes.** The model never touches the filesystem: it returns strict JSON proposals, which the host checks for name, size, near-duplicate sections and a deterministic safety scan (prompt-injection overrides, credential exfiltration, and similar). High-risk findings are blocked even with `autoApply: true`; eval-like warnings always wait for an explicit human `apply`. Every write is versioned, backed up and audited.
+- **Quiet unless you ask otherwise.** Background reviews are on by default, but `autoApply` is off by default, so proposals wait for your approval. Automatic and manual proposal calls share daily budgets (`dailyModelCallLimit: 40`, `dailyTokenBudget: 600000`) and local telemetry; there is no analytics server.
+- **Plain files, reversible curation, offline evaluation.** No third-party npm dependencies, no build step, no native addon. Backups live in `versions/`; archiving moves stale skills into a recoverable `.skill-evolve/archive/`; `eval.js` replays your own audit log to show what was applied or rejected and how those writes turned out.
 
 ## Requirements
 
