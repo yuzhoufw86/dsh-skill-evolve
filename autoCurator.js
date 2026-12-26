@@ -306,7 +306,15 @@ export class AutoCurator {
     if (!force && now - this.lastActivityAt < this.idleMs)
       return this.#skip('active');
     const lastRun = Date.parse(this.store.state.curator?.lastAutoRunAt ?? '');
-    if (!force && Number.isFinite(lastRun) && now - lastRun < this.minIntervalMs)
+    // A pass whose only consolidation attempt ended in `no-model` (provider
+    // momentarily not registered / still warming up) must not swallow the
+    // whole 24h interval. Retry after the normal tick delay instead; real runs
+    // keep the configured interval.
+    const lastConsolidationStatus = this.store.state.curator?.auto?.lastConsolidate?.status;
+    const effectiveIntervalMs = lastConsolidationStatus === 'no-model'
+      ? Math.min(this.minIntervalMs, this.tickMs)
+      : this.minIntervalMs;
+    if (!force && Number.isFinite(lastRun) && now - lastRun < effectiveIntervalMs)
       return this.#skip('cooldown');
     const managed = this.store.managedSkills();
     if (managed.length === 0)

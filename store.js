@@ -262,7 +262,8 @@ export function findNearDuplicateSection(existingBody, addition) {
   };
 }
 
-function topSectionCount(body) {
+/** Number of named top-level `## ` sections in a body (fence-aware). */
+export function topSectionCount(body) {
   return parseTopSections(body).filter((section) => section.title !== '').length;
 }
 

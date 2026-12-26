@@ -3,6 +3,42 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.5] - 2026-12-26
+
+### Fixed
+
+- **Signal noise**: `unknown` (unattributable) agents no longer pollute the
+  signal buffer by default; `tool-chain` now requires a full six-call window
+  with at least three distinct tools (a single `pwsh>pwsh>…` or `read>read>…`
+  run is bookkeeping, not a reusable workflow); bookkeeping tools
+  (`plugin_manager`, `memory_update`, `handoff_*`, `todo_write`,
+  `ask_user_question`, `decompress`, `skill_evolve_*`) no longer emit
+  `tool-repeat`. New `signalIgnoreAgents` config (comma-separated regex list,
+  default `^unknown$`) drops matching agent ids before recording; add
+  `^session-` to silence review/check-only sessions (real task sessions share
+  that prefix and would also be silenced).
+- **Section ceiling preflight**: `validateProposal` now rejects a `patch`
+  section append that would pass `MAX_SKILL_SECTIONS` (24) at validation time,
+  pointing the model at `edits`, instead of accepting the proposal and failing
+  at apply time. Prompt inventory shows `（已有二级小节 n/24）` and the authoring
+  standards spell out the ceiling.
+- **Curator cascade**: new umbrella names are now validated with
+  `validateDescription` (respecting `maxDescriptionChars`, default 60) and the
+  non-staged planner applies the same name/description/body-length/exists
+  checks as the staged one. A merge/prune whose target umbrella was rejected
+  is skipped at plan time with an explicit reason; it no longer reaches
+  `applyCuratorPlan` and fails with `目标技能 … 不存在`.
+- **Curator no-model retry**: when `resolveModel` reports the provider is not
+  registered, the next consolidation attempt now waits one curator tick
+  instead of the full 24-hour interval. A real planned/applied pass keeps the
+  normal cooldown.
+- **Honest autoApply audit**: `auto-evolve.applied` is written only when at
+  least one skill actually landed, and names only the successful skills.
+  Failures (partial or total) get `auto-evolve.failed` with the failing
+  skill(s) and error detail instead of a misleading `applied` entry.
+- `topSectionCount` is exported from the store for reuse by proposal validation,
+  prompts and tool inventories.
+
 ## [0.6.4] - 2026-12-23
 
 ### Fixed

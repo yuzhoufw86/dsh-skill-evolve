@@ -10,7 +10,7 @@ import { applyProposal, callModelResilient, extractJSON, resolveModel, validateP
 import { applyCuratorPlan, archiveDeterministic, planConsolidation, planDeterministic, writeReport } from './curator.js';
 import { buildSessionDigest } from './signals.js';
 import { writeSkillMemory, writeReviewMemory, writeCuratorMemory, memoryAvailable } from './memory.js';
-import { PLUGIN_ID, skillHash } from './store.js';
+import { MAX_SKILL_SECTIONS, PLUGIN_ID, topSectionCount, skillHash } from './store.js';
 import { closeWatchesForSkill, describeOutcome, ensureWatches } from './watch.js';
 import { budgetStatus, formatTelemetry, recordModelCall } from './telemetry.js';
 import { writeReviewReport } from './reviewReport.js';
@@ -69,6 +69,8 @@ export function buildTools(runtime) {
       excerptTruncated: String(s.body ?? '').length > 600,
       hash: skillHash(s.raw),
       managed: s.data?.managed_by === PLUGIN_ID,
+      sections: topSectionCount(s.body ?? ''),
+      sectionLimit: MAX_SKILL_SECTIONS,
     };
   });
 

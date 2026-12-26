@@ -1,6 +1,6 @@
 {
   "name": "dsh-skill-evolve-plugin",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Self-evolving skills for DeepSeek Harness: turn failures, corrections and repeated workflows into reviewed SKILL.md updates with backups, rollback, budgets and reversible curation.",
   "license": "MIT",
   "author": "dsh-skill-evolve contributors",
@@ -30,7 +30,7 @@
   },
   "type": "module",
   "engines": {
-    "dsh": "^0.3.0-rc.3"
+    "dsh": "^0.4.0-alpha.1"
   },
   "scripts": {
     "test": "node --test test/core.test.js test/evolve-safety.test.js test/p2.test.js test/p3.test.js",

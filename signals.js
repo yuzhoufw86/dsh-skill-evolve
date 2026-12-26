@@ -25,11 +25,30 @@ const REPEAT_THRESHOLD = 3;
 const FAILURE_THRESHOLD = 2;
 /** A tool chain (a→b→c) seen this many times is a reusable workflow. */
 const CHAIN_THRESHOLD = 3;
+/** Only a full window of this many tool calls is considered a chain. */
+const CHAIN_WINDOW = 6;
+/** A chain repeating one or two tool names (e.g. pwsh>pwsh) is not a workflow. */
+const CHAIN_MIN_DISTINCT = 3;
 /** Cap on how many signals of one kind we keep per window. */
 const MAX_PER_KIND = 40;
+/** Default agents whose signals are unattributable and therefore dropped. */
+const DEFAULT_IGNORE_AGENTS = '^unknown$';
 
 /** Tool names that mean "an agent loaded a skill". */
 const SKILL_LOAD_TOOLS = new Set(['skill', 'skills', 'skill_load', 'skill_view']);
+
+/**
+ * Bookkeeping / plugin-administration tools. Repeating these is normal
+ * housekeeping (loading a skill, reading a handoff note, touching memory or
+ * re-listing plugins), not a retry worth a `tool-repeat` signal. Kept separate
+ * from READONLY_TOOLS so errors from them still flow through the failure path.
+ */
+const BOOKKEEPING_TOOLS = new Set([
+  'plugin_manager', 'memory_update', 'memory_write', 'handoff_read', 'handoff_append',
+  'todo_write', 'ask_user_question', 'decompress',
+  'skill_evolve_curate', 'skill_evolve_scan', 'skill_evolve_learn',
+  'skill_evolve_review', 'skill_evolve_rollback', 'skill_memory_update',
+]);
 
 /**
  * Read-only / status / inspection tools. Repeating one of these is normal
@@ -147,6 +166,24 @@ export class SignalCollector {
     this.window = new Map();
     this.enabled = config.enabled !== false;
     this.maxPerKind = Number(config.maxSignalsPerKind) > 0 ? Number(config.maxSignalsPerKind) : MAX_PER_KIND;
+    // Signals from unattributable agents (the literal 'unknown') or from
+    // agents matched by operator-configured regexes are dropped in push().
+    // Default only excludes 'unknown'; `^session-` can be configured by an
+    // operator who wants review-only sessions excluded, at the cost of also
+    // excluding real task sessions (their agent ids share the prefix).
+    const rawIgnore = config.signalIgnoreAgents === undefined ? DEFAULT_IGNORE_AGENTS : config.signalIgnoreAgents;
+    const parts = Array.isArray(rawIgnore) ? rawIgnore : String(rawIgnore ?? '').split(',');
+    this.agentExclusions = [];
+    for (const part of parts) {
+      const pattern = String(part ?? '').trim();
+      if (pattern === '')
+        continue;
+      try {
+        this.agentExclusions.push(new RegExp(pattern));
+      } catch (error) {
+        this.logger?.warn?.(`[skill-evolve] invalid signalIgnoreAgents pattern ${pattern}: ${error?.message ?? error}`);
+      }
+    }
   }
 
   /** Attach to the DSH runtime. Safe to call once. */
@@ -244,12 +281,17 @@ export class SignalCollector {
       this.failureStreaks.set(agentId, 0);
     }
 
-    // Track the tool chain for repeated-workflow detection.
+    // Track the tool chain for repeated-workflow detection. Only a full
+    // six-call window with at least three distinct tools is a workflow: a
+    // single repeated shell/read command (pwsh>pwsh>pwsh) is execution
+    // bookkeeping, not a reusable chain, and previously flooded the signal
+    // window (live observation: pwsh×6 chains alone were ~28% of all signals).
     this.recentTools.push(toolName);
-    if (this.recentTools.length > 6)
+    if (this.recentTools.length > CHAIN_WINDOW)
       this.recentTools.shift();
     const chainKey = this.recentTools.join('>');
-    if (this.recentTools.length >= 2) {
+    if (this.recentTools.length === CHAIN_WINDOW
+      && new Set(this.recentTools).size >= CHAIN_MIN_DISTINCT) {
       const chain = this.chains.get(chainKey) ?? { count: 0, lastAt: Date.now(), chain: [...this.recentTools] };
       chain.count += 1;
       chain.lastAt = Date.now();
@@ -290,7 +332,7 @@ export class SignalCollector {
     // Success path: detect repeated identical calls (the agent retrying a
     // read-only call, or re-running the same command). Read-only / status
     // tools are excluded: repeating them is bookkeeping, not a retry signal.
-    if (READONLY_TOOLS.has(toolName))
+    if (READONLY_TOOLS.has(toolName) || BOOKKEEPING_TOOLS.has(toolName))
       return;
     const fp = argumentFingerprint(exec?.arguments);
     const key = `${toolName}::${fp}`;
@@ -327,8 +369,18 @@ export class SignalCollector {
     }
   }
 
+  /** True when the configured patterns say this agent's signals are noise. */
+  #signalAgentExcluded(agentId) {
+    if (!this.agentExclusions.length)
+      return false;
+    const id = String(agentId ?? '');
+    return this.agentExclusions.some((re) => re.test(id));
+  }
+
   /** Record one signal (bounded per kind). */
   push(agentId, signal) {
+    if (this.#signalAgentExcluded(agentId))
+      return null;
     const rec = {
       at: Date.now(),
       agentId,

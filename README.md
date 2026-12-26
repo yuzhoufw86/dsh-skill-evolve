@@ -18,7 +18,7 @@ The npm package is `dsh-skill-evolve-plugin`. The in-DSH plugin id, `managed_by`
 
 ## Requirements
 
-- DSH `^0.3.0-rc.3` (`engines.dsh`). It is developed and tested on Windows with DSH Desktop `0.3.0-rc.3`; other versions and platforms have not been verified.
+- DSH `^0.4.0-alpha.1` (`engines.dsh`). It is developed and tested on Windows with DSH Desktop `0.4.0-alpha.1`; other versions and platforms have not been verified.
 - A model provider/model configured in the DSH profile. The defaults reuse a `commandcode` provider and `deepseek/deepseek-v4.1-flash`. If that route is unavailable, the plugin does not silently switch to a different provider or key — configure `provider` / `model` explicitly.
 - No third-party npm dependencies, build step or native addon.
 
@@ -109,6 +109,7 @@ Add a `config` block to the `dsh-skill-evolve` row in your profile's `cordis.pat
 | `curatorIdleMinutes` | `10` | Tool-inactivity time required to consider the host idle |
 | `curatorIntervalMinutes` | `1440` | Minimum minutes between automatic curation runs |
 | `protectedSkills` | empty | Comma-separated skill names that are never archived |
+| `signalIgnoreAgents` | `^unknown$` | Comma-separated regex list (or array) of agent ids whose signals are dropped before hitting the buffer and digests. Default only drops unattributable `unknown` agents; add `^session-` to also silence review/check-only sessions (real task sessions share that prefix and would be silenced too) |
 
 ## Tools
 

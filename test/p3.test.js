@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SkillStore } from '../store.js';
+import { SkillStore, skillHash } from '../store.js';
 import { resolveConfig } from '../index.js';
 import { AutoCurator } from '../autoCurator.js';
 import { buildTools } from '../tools.js';
@@ -134,6 +134,145 @@ function baseConfig(f, overrides = {}) {
     ...overrides,
   });
 }
+
+test('staged umbrella with an over-long description is rejected early and its dependants are skipped', async () => {
+  const f = fixture();
+  try {
+    seedSkills(f.store);
+    const longDesc = 'Umbrella for fixture workflows whose description is deliberately far too long to pass validation';
+    assert.ok(longDesc.length > 60, 'fixture description must exceed the 60-char ceiling');
+    const outline = {
+      new_umbrellas: [{ name: 'bad-umbrella', description: longDesc, reason: 'group fixtures' }],
+      consolidations: [{ from: 'alpha-workflow', into: 'bad-umbrella', reason: 'same domain' }],
+      prunings: [{ name: 'prune-workflow', absorbed_into: 'bad-umbrella', reason: 'absorbed by umbrella' }],
+    };
+    const requests = [];
+    const fc = fakeCtx({
+      streams: [
+        truncatedChunks(), truncatedChunks(), chunks(outline),
+        chunks({ body: UMBRELLA_BODY }), // must never be requested for a rejected umbrella
+        chunks({ section: '## Alpha workflow\n\n1. Run the alpha fixture.' }),
+      ],
+      onStream: (request) => { requests.push(request.prompt); },
+    });
+    const config = baseConfig(f, { autoCurateApply: true, consolidate: true });
+    const curator = new AutoCurator({ ctx: fc.ctx, store: f.store, config, logger: fc.ctx.logger });
+    const result = await curator.maybeRun({ force: true });
+
+    assert.equal(result.consolidation.status, 'applied');
+    assert.deepEqual(result.consolidation.planned, { newUmbrellas: 0, consolidations: 0, prunings: 0 });
+    assert.equal(result.consolidation.appliedActions.length, 0);
+    assert.equal(result.consolidation.appliedFailures.length, 0, 'no cascade "目标技能不存在" failures');
+    const lines = result.consolidation.lines.join('\n');
+    assert.match(lines, /new_umbrellas\.bad-umbrella：description \d+ 字符，超过上限 60/);
+    assert.match(lines, /合并 alpha-workflow → bad-umbrella 已跳过：新伞 bad-umbrella 未通过校验/);
+    assert.match(lines, /prunings\.prune-workflow 已跳过：吸收目标 .*bad-umbrella/);
+    assert.equal(f.store.readSkill('bad-umbrella'), null);
+    assert.ok(f.store.readSkill('alpha-workflow'), 'source must remain untouched');
+    assert.ok(f.store.readSkill('prune-workflow'), 'source must remain untouched');
+    assert.equal(requests.length, 3, 'no body/section authored for a rejected umbrella');
+  } finally { f.cleanup(); }
+});
+
+test('non-staged planner pre-validates umbrella descriptions so dependants never reach apply', async () => {
+  const f = fixture();
+  try {
+    seedSkills(f.store);
+    const longDesc = 'Umbrella for fixture workflows whose description is deliberately far too long to pass validation';
+    const payload = {
+      new_umbrellas: [{ name: 'bad-umbrella', description: longDesc, body: UMBRELLA_BODY, reason: 'group fixtures' }],
+      consolidations: [{ from: 'alpha-workflow', into: 'bad-umbrella', section: '## Alpha workflow\n\n1. Run the alpha fixture.' }],
+      prunings: [{ name: 'prune-workflow', absorbed_into: 'bad-umbrella', reason: 'absorbed by umbrella' }],
+    };
+    const calls = [];
+    const fc = fakeCtx({ stream: chunks(payload), onStream: (r) => calls.push(r.prompt) });
+    const config = baseConfig(f, { autoCurateApply: true, consolidate: true });
+    const curator = new AutoCurator({ ctx: fc.ctx, store: f.store, config, logger: fc.ctx.logger });
+    const result = await curator.maybeRun({ force: true });
+
+    assert.equal(calls.length, 1, 'a valid all-in-one plan must not fall back to staged calls');
+    assert.equal(result.consolidation.status, 'applied');
+    assert.deepEqual(result.consolidation.planned, { newUmbrellas: 0, consolidations: 0, prunings: 0 });
+    assert.equal(result.consolidation.appliedActions.length, 0);
+    assert.equal(result.consolidation.appliedFailures.length, 0);
+    const lines = result.consolidation.lines.join('\n');
+    assert.match(lines, /new_umbrellas\.bad-umbrella：description \d+ 字符，超过上限 60/);
+    assert.match(lines, /合并 alpha-workflow → bad-umbrella 已跳过：新伞 bad-umbrella 未通过校验/);
+    assert.equal(f.store.readSkill('bad-umbrella'), null);
+    assert.ok(f.store.readSkill('alpha-workflow'));
+  } finally { f.cleanup(); }
+});
+
+test('auto consolidation retries after a short delay when the provider is not yet registered', async () => {
+  const f = fixture();
+  try {
+    seedSkills(f.store);
+    const payload = {
+      new_umbrellas: [],
+      consolidations: [{ from: 'alpha-workflow', into: 'beta-workflow', section: '## Alpha workflow\n\n1. Run the alpha fixture.' }],
+      prunings: [],
+    };
+    let clock = Date.parse('2026-12-24T00:00:00.000Z');
+    let providersReady = false;
+    const fc = fakeCtx({ stream: chunks(payload) });
+    fc.llm.listProviders = () => (providersReady ? [{ id: 'commandcode' }] : []);
+    const config = baseConfig(f, { autoCurateApply: false, consolidate: true });
+    const curator = new AutoCurator({ ctx: fc.ctx, store: f.store, config, logger: fc.ctx.logger, now: () => clock });
+    const first = await curator.maybeRun({ force: true });
+    assert.equal(first.consolidation.status, 'no-model');
+    assert.match(first.consolidation.summary, /commandcode 未注册/);
+    assert.equal(f.store.state.curator.auto.runs, 1);
+
+    // One tick (15 min) later the provider is up: the no-model pass must not
+    // hold the next attempt until the 24h interval elapses.
+    clock += 15 * 60 * 1000;
+    providersReady = true;
+    curator.lastActivityAt = clock - 60 * 60 * 1000;
+    const second = await curator.maybeRun();
+    assert.equal(second.ran, true, 'no-model must be retried after the tick delay, not after 24h');
+    assert.equal(second.consolidation.status, 'planned');
+    assert.equal(f.store.state.curator.auto.runs, 2);
+    assert.equal(f.store.state.curator.auto.lastConsolidate.status, 'planned');
+
+    // A real planned pass keeps the normal 24h cooldown.
+    clock += 15 * 60 * 1000;
+    const third = await curator.maybeRun();
+    assert.equal(third.ran, false);
+    assert.equal(third.reason, 'cooldown');
+  } finally { f.cleanup(); }
+});
+
+test('proposal validation rejects a section append that would pass the 24-section ceiling', async () => {
+  const f = fixture();
+  try {
+    // Build a skill already at the ceiling through the store (fixture-ceiling style).
+    const blocks = [];
+    const sections = ['## When to Use', '## Procedure', '## Verification'];
+    // Fill to 24 named sections with distinct, non-similar bodies.
+    let seed = '';
+    for (let i = 0; i < 24; i++) {
+      const tag = `zone-${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`;
+      seed += `\n## Section ${tag}\n\nDetail one for ${tag}: keep every workflow step dated, tagged and traceable in the audit log with a unique ${tag} marker ${i * 37 + 11}.\n`;
+      if (i === 2)
+        seed = seed.replace('Detail one for', 'Detail one for');
+    }
+    const body = `# Ceiling fixture\n${seed}`;
+    f.store.createSkill({ name: 'full-skill', description: 'A skill already holding the maximum named sections', body });
+    const raw = f.store.readSkill('full-skill').raw;
+    const hash = skillHash(raw);
+    const { validateProposal } = await import('../propose.js');
+    const validation = validateProposal({
+      skills: [{ action: 'patch', name: 'full-skill', base_hash: hash, section: '## One more\n\nFresh unique text about zebra telemetry and quasar deployment verification without repeating prior words.' }],
+    }, f.store, resolveConfig({ skillsRoot: f.skillsRoot, logsRoot: f.logsRoot, maxDescriptionChars: 60 }));
+    assert.equal(validation.ok, false);
+    assert.ok(validation.errors.some((e) => /超过上限 24/.test(e) && /edits/.test(e)), validation.errors.join('\n'));
+    // Editing an existing section still validates.
+    const editOk = validateProposal({
+      skills: [{ action: 'patch', name: 'full-skill', base_hash: hash, edits: [{ old_text: 'Detail one for zone-aa', new_text: 'Revised one for zone-aa' }] }],
+    }, f.store, resolveConfig({ skillsRoot: f.skillsRoot, logsRoot: f.logsRoot, maxDescriptionChars: 60 }));
+    assert.equal(editOk.ok, true, editOk.errors.join('\n'));
+  } finally { f.cleanup(); }
+});
 
 test('auto consolidation is opt-in, plan-only by default, and records a budgeted model call', async () => {
   const f = fixture();

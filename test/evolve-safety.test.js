@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SkillStore } from '../store.js';
+import { SkillStore, skillHash } from '../store.js';
 import { validateProposal, applyProposal } from '../propose.js';
 import { buildTools } from '../tools.js';
 import { SignalCollector, detectCorrection, buildSessionDigest, lastUserMessage } from '../signals.js';
@@ -351,4 +351,76 @@ test('autoApply parks proposals with safety warnings and still applies clean one
     assert.ok(audit.proposalId);
     assert.equal(audit.proposalId, applied.provenance.id);
   } finally { g.cleanup(); }
+});
+
+test('autoApply audits failed writes as auto-evolve.failed instead of claiming applied', async () => {
+  const f = fixture();
+  try {
+    // A section append that paraphrases or merges into an existing section passes
+    // validateProposal (the duplicate check lives in the store at write time), so
+    // the proposal reaches apply and fails there — the exact case where the old
+    // audit still claimed a successful auto-write.
+    const body = BODY + '\n## Repeated Call Stop Rule\n\n- After the same tool call returns identical output twice, stop retrying and change approach.\n- Summarize the result and move on instead of re-issuing the whole call chain again.\n';
+    f.store.createSkill({ name: 'dup-guard-skill', description: 'Guard fixture for duplicate append', body });
+    const raw = JSON.stringify({ skills: [{
+      action: 'patch', name: 'dup-guard-skill', base_hash: skillHash(f.store.readSkill('dup-guard-skill').raw),
+      section: '## Repeated-Call Stop Rule\n\n- After the same tool call returns identical output twice, stop retrying and change approach.\n- Summarize the result and move on instead of re-issuing the whole call chain again.\n',
+      rationale: 'Paraphrased duplicate fixture.',
+    }] });
+    const fc = fakeCtx({ response: raw });
+    const config = configFor(f, { autoApply: true, nudgeInterval: 1, minSignals: 1 });
+    const signals = new SignalCollector({ store: f.store, config });
+    const evolver = new AutoEvolver({ ctx: fc.ctx, store: f.store, config, signals, logger: fc.ctx.logger });
+    const agent = agentWith('Repeat the fixture workflow.');
+    f.store.addSignal({ at: Date.now(), agentId: 'agent-a', kind: 'tool-failure', tool: 'shell', signature: 'd', detail: 'd', count: 2 });
+    const result = await evolver.review(agent, 'agent-a');
+    assert.ok(result, 'a proposal failing at apply must still be reported, not dropped as rejected');
+    assert.equal(result.applied.length, 0);
+    assert.equal(result.failed.length, 1, JSON.stringify(result.failed ?? []));
+    assert.match(result.failed[0].error, /高度重复|拒绝追加/);
+    const audits = f.store.recentAudit(30);
+    const appliedAudit = audits.filter((a) => a.op === 'auto-evolve.applied' && a.proposalId === result.provenance.id);
+    assert.equal(appliedAudit.length, 0, 'a fully failed write must not be recorded as applied');
+    const failedAudit = audits.filter((a) => a.op === 'auto-evolve.failed' && a.proposalId === result.provenance.id);
+    assert.equal(failedAudit.length, 1, 'the failed write must be visible in the audit funnel');
+    assert.match(failedAudit[0].reason, /dup-guard-skill/);
+    assert.match(failedAudit[0].reason, /自动写盘失败/);
+    assert.equal(failedAudit[0].skill, 'dup-guard-skill');
+    assert.match(failedAudit[0].reason, /0 成功 \/ 1 失败/);
+  } finally { f.cleanup(); }
+});
+
+test('autoApply records mixed outcomes as one applied entry for the success and one failed entry', async () => {
+  const f = fixture();
+  try {
+    const body = BODY + '\n## Repeated Call Stop Rule\n\n- After the same tool call returns identical output twice, stop retrying and change approach.\n- Summarize the result and move on instead of re-issuing the whole call chain again.\n';
+    f.store.createSkill({ name: 'mixed-fail', description: 'Guard fixture for duplicate append', body });
+    const longSection = '## Repeated-Call Stop Rule\n\n- After the same tool call returns identical output twice, stop retrying and change approach.\n- Summarize the result and move on instead of re-issuing the whole call chain again.\n';
+    const raw = JSON.stringify({ skills: [
+      { action: 'patch', name: 'mixed-fail', base_hash: skillHash(f.store.readSkill('mixed-fail').raw), section: longSection, rationale: 'This one fails at apply.' },
+      { action: 'create', name: 'mixed-ok', description: 'Mixed outcome clean fixture', body: BODY, rationale: 'This one succeeds.' },
+    ] });
+    const fc = fakeCtx({ response: raw });
+    const config = configFor(f, { autoApply: true, nudgeInterval: 1, minSignals: 1 });
+    const signals = new SignalCollector({ store: f.store, config });
+    const evolver = new AutoEvolver({ ctx: fc.ctx, store: f.store, config, signals, logger: fc.ctx.logger });
+    const agent = agentWith('Repeat the fixture workflow.');
+    f.store.addSignal({ at: Date.now(), agentId: 'agent-a', kind: 'tool-failure', tool: 'shell', signature: 'm', detail: 'm', count: 2 });
+    const result = await evolver.review(agent, 'agent-a');
+    assert.ok(result);
+    assert.deepEqual(result.applied.map((s) => s.name), ['mixed-ok']);
+    assert.deepEqual(result.failed.map((s) => s.name), ['mixed-fail']);
+    assert.ok(f.store.readSkill('mixed-ok'));
+    assert.ok(f.store.readSkill('mixed-fail'));
+    const audits = f.store.recentAudit(30);
+    const appliedAudit = audits.filter((a) => a.op === 'auto-evolve.applied' && a.proposalId === result.provenance.id);
+    assert.equal(appliedAudit.length, 1);
+    assert.equal(appliedAudit[0].skill, 'mixed-ok', 'applied audit names only what actually landed');
+    assert.match(appliedAudit[0].reason, /1 成功 \/ 1 失败/);
+    const failedAudit = audits.filter((a) => a.op === 'auto-evolve.failed' && a.proposalId === result.provenance.id);
+    assert.equal(failedAudit.length, 1);
+    assert.equal(failedAudit[0].skill, 'mixed-fail');
+    assert.match(failedAudit[0].reason, /mixed-fail/);
+    assert.match(failedAudit[0].reason, /1 成功 \/ 1 失败/);
+  } finally { f.cleanup(); }
 });

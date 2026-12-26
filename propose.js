@@ -8,7 +8,7 @@
  * `skill_manage` directly.
  */
 import {
-  MAX_SKILL_CHARS, PLUGIN_ID, descriptionSimilarity, skillHash, validateDescription, validateSkillName, validateSupportFilePath,
+  MAX_SKILL_CHARS, MAX_SKILL_SECTIONS, PLUGIN_ID, descriptionSimilarity, parseTopSections, skillHash, validateDescription, validateSkillName, validateSupportFilePath,
 } from './store.js';
 import {
   writeSkillMemory,
@@ -422,6 +422,18 @@ export function validateProposal(proposal, store, config, { existingNames = null
       }
       if (section !== '' && section.length > MAX_SKILL_CHARS / 2)
         warnings.push(`${label} ${name}：section 很长（${section.length} 字符）`);
+      // Reject an append that would pass the section ceiling HERE, before the
+      // proposal is accepted, instead of letting applyProposal fail after the
+      // model already committed to a section append. Live observation: the
+      // tool-call-reliability skill reached 24 sections and two consecutive
+      // proposals were accepted at validation, then failed at apply time.
+      if (section !== '' && typeof targetRaw === 'string') {
+        const targetTitles = new Set(parseTopSections(targetRaw).filter((s) => s.title !== '').map((s) => s.title));
+        const incomingTitles = new Set(parseTopSections(section).filter((s) => s.title !== '').map((s) => s.title));
+        const projected = new Set([...targetTitles, ...incomingTitles]).size;
+        if (projected > MAX_SKILL_SECTIONS)
+          errors.push(`${label} ${name}：追加 section 后将达到 ${projected} 个二级小节，超过上限 ${MAX_SKILL_SECTIONS}；请改用 edits 改写已有小节或先合并精简`);
+      }
       if (edits.length === 0 && section === '' && description === '' && supportFiles.length === 0)
         errors.push(`${label} ${name}：patch 没有任何修改（需要 section、edits、description 或 support_files 之一）`);
       if (edits.length > 0 || section !== '' || description !== '' || supportFiles.length > 0) {

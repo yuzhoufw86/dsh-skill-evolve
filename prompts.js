@@ -15,6 +15,7 @@ const AUTHORING_STANDARDS = [
   '- 正文尽量精炼，只把稳定、可复用的方法沉淀为技能；不要记录一次性的任务结果、密钥或个人隐私。',
   '- 已有同主题技能时必须用 action=patch 把新经验并入已有技能，不要新建近重复技能。',
   '- patch 的 section 是追加到目标技能末尾的新 Markdown 小节，带 ## 标题，不要重抄整篇技能。',
+  '- 单个技能最多 24 个二级小节：追加前先看清单标出的已有小节数，已满或接近上限时改用 edits 合并改写已有小节，不要新增小节。',
   '- patch 的 edits 是就地改写：[{ "old_text": "原文中恰好出现一次的片段", "new_text": "替换后的内容" }]。纠正已有技能里的错误说法、合并重复段落时用它改写原文，而不是在末尾再追加一段矛盾的话。edits 最多 5 条，old_text 必须逐字来自原文。',
   '- 修改已有技能时必须带 base_hash：把清单里该技能给出的 hash 原样填上。清单显示正文摘录被截断时，摘录不是完整原文；只用能看到原文的技能做 edits，或改用 section 追加。',
   '- 对已存在但不属于本插件的普通技能：只能就地改写（edits）或追加（section），都必须带 base_hash；不要新建同名技能或近重复技能，我们不会接管它的 managed_by 标记。',
@@ -64,7 +65,8 @@ function inventoryBlock(existingNames) {
     const excerpt = typeof s === 'string' ? '' : String(s?.excerpt ?? '').replace(/\s+/g, ' ').slice(0, 300);
     const hash = typeof s === 'object' && s?.hash ? ` [hash: ${s.hash}${s.excerptTruncated ? '；摘录截断，非完整原文' : ''}]` : '';
     const unowned = typeof s === 'object' && s?.managed === false ? '（非受管普通技能）' : '';
-    lines.push(`- ${name}${desc ? `：${desc}` : ''}${hash}${unowned}${excerpt ? `\n    正文摘录：${excerpt}` : ''}`);
+    const sections = typeof s === 'object' && Number.isFinite(s?.sections) ? `（已有二级小节 ${s.sections}/24）` : '';
+    lines.push(`- ${name}${desc ? `：${desc}` : ''}${hash}${unowned}${sections}${excerpt ? `\n    正文摘录：${excerpt}` : ''}`);
   }
   if (existingNames.length > 200)
     lines.push(`…其余 ${existingNames.length - 200} 个已省略`);

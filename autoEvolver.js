@@ -33,7 +33,7 @@ import { writeReviewMemory } from './memory.js';
 import {
   applyProposal, callModelResilient, extractJSON, resolveModel, validateProposal,
 } from './propose.js';
-import { PLUGIN_ID, skillHash } from './store.js';
+import { MAX_SKILL_SECTIONS, PLUGIN_ID, skillHash, topSectionCount } from './store.js';
 import { budgetStatus, recordModelCall } from './telemetry.js';
 
 /** The proposal model is a JSON machine — one sentence, no prose. */
@@ -282,6 +282,8 @@ export class AutoEvolver {
           excerptTruncated: String(skill.body ?? '').length > 600,
           hash: skillHash(skill.raw),
           managed: skill.data?.managed_by === PLUGIN_ID,
+          sections: topSectionCount(skill.body ?? ''),
+          sectionLimit: MAX_SKILL_SECTIONS,
         };
       });
       const prompt = buildProposalPrompt({
@@ -385,18 +387,34 @@ export class AutoEvolver {
       const autoApplyNow = this.config.autoApply === true && safetyWarnings.length === 0;
       if (autoApplyNow) {
         const result = await applyProposal(validation.skills, this.store, { runtime });
-        this.store.audit({
-          op: 'auto-evolve.applied',
-          skill: names,
-          proposalId,
-          trigger,
-          reason: `自动写盘：${result.applied.length} 成功 / ${result.failed.length} 失败`,
-        });
+        // Report what actually landed. An earlier version wrote
+        // `auto-evolve.applied` even when every write failed ("0 成功 / 1 失败"),
+        // which hid real failures from the audit funnel and evaluation.
+        if (result.applied.length > 0) {
+          this.store.audit({
+            op: 'auto-evolve.applied',
+            skill: result.applied.map((s) => s.name).join(', ') || names,
+            proposalId,
+            trigger,
+            reason: `自动写盘：${result.applied.length} 成功 / ${result.failed.length} 失败`,
+          });
+        }
+        if (result.failed.length > 0) {
+          const detail = result.failed.map((f) => `${f.name}：${f.error}`).join('；');
+          this.store.audit({
+            op: 'auto-evolve.failed',
+            skill: result.failed.map((f) => f.name).join(', '),
+            proposalId,
+            trigger,
+            reason: `自动写盘失败：${result.applied.length} 成功 / ${result.failed.length} 失败；${detail}`,
+          });
+          this.logger?.warn?.(`[skill-evolve] auto review apply failures: ${detail}`);
+        }
         await writeReviewMemory(runtime, agentId, {
           skills: result.applied,
           reason: `auto apply · ${proposalId} · ${trigger}`,
         }, { scope: runtime.memoryScope, agent }).catch(() => {});
-        this.logger?.info?.(`[skill-evolve] auto review applied: ${names}`);
+        this.logger?.info?.(`[skill-evolve] auto review applied: ${result.applied.map((s) => s.name).join(', ') || '（无）'}（失败 ${result.failed.length}）`);
         return { ...result, provenance };
       }
 

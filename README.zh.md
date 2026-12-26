@@ -154,6 +154,7 @@ name 为 `dsh-skill-evolve-plugin`；如你的 DSH 版本需要，请重启或�
 | `curatorIdleMinutes` | `10` | 判定空闲所需的无工具活动时长（分钟） |
 | `curatorIntervalMinutes` | `1440` | 两次自动策展的最小间隔（分钟） |
 | `protectedSkills` | 空 | 逗号分隔的永不归档技能名 |
+| `signalIgnoreAgents` | `^unknown$` | 逗号分隔的正则（或数组）列表：命中 agentId 的信号在入库与摘要前被丢弃。默认仅丢弃无法归属的 `unknown`；追加 `^session-` 可同时静音纯复盘/检查会话（真实任务会话同前缀，也会被静音） |
 
 ## 工具
 

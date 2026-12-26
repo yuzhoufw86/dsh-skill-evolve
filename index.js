@@ -89,6 +89,15 @@ export function resolveConfig(raw = {}) {
     curatorIdleMinutes: Number(input.curatorIdleMinutes) > 0 ? Number(input.curatorIdleMinutes) : 10,
     curatorIntervalMinutes: Number(input.curatorIntervalMinutes) > 0 ? Number(input.curatorIntervalMinutes) : 1440,
     failureStreakThreshold: Number(input.failureStreakThreshold) > 0 ? Number(input.failureStreakThreshold) : 3,
+    // Regexes (comma-separated or array) of agent ids whose signals are not
+    // recorded. Default drops only the unattributable literal `unknown`;
+    // operators may e.g. add `^session-` to also mute review-only sessions
+    // (note: real task sessions share that prefix too).
+    signalIgnoreAgents: input.signalIgnoreAgents === undefined
+      ? '^unknown$'
+      : (Array.isArray(input.signalIgnoreAgents)
+        ? input.signalIgnoreAgents.map((s) => String(s).trim()).filter(Boolean).join(',')
+        : String(input.signalIgnoreAgents)),
     regressionWatch: input.regressionWatch !== false,
     watchWindowMinutes: Number(input.watchWindowMinutes) > 0 ? Number(input.watchWindowMinutes) : 30,
     watchMinFailures: Number(input.watchMinFailures) > 0 ? Number(input.watchMinFailures) : 3,

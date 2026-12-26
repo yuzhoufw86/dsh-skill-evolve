@@ -32,7 +32,7 @@ import {
 } from './prompts.js';
 import { callModelResilient, extractJSON } from './propose.js';
 import { writeCuratorMemory } from './memory.js';
-import { skillHash, validateSkillName } from './store.js';
+import { MAX_SKILL_CHARS, skillHash, validateDescription, validateSkillName } from './store.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -216,6 +216,16 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
       errors.push(`new_umbrellas.${name}：${nameError}`);
       continue;
     }
+    // Validate the description against the plugin's own ceiling HERE. In the
+    // live 2026-12-23 run an over-long description (68 > 60 chars) passed the
+    // planner, failed at create-umbrella, and then every merge/prune aimed at
+    // that umbrella failed too with "目标技能 ... 不存在".
+    const maxDesc = Number(config.maxDescriptionChars) > 0 ? Number(config.maxDescriptionChars) : 60;
+    const descError = validateDescription(description, maxDesc);
+    if (descError) {
+      errors.push(`new_umbrellas.${name}：${descError}`);
+      continue;
+    }
     if (proposedNames.has(name) || managedNames.has(name) || store.readSkill(name) !== null) {
       errors.push(`new_umbrellas.${name} 已存在或重复，忽略`);
       continue;
@@ -247,7 +257,15 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
       continue;
     }
     if (!allowedTarget(into)) {
-      errors.push(`consolidation.into=${into} 不是现有技能或本次将新建的伞式技能，忽略 ${from}`);
+      // If the target was proposed as a new umbrella but failed its own
+      // validation (e.g. description too long), say so instead of a generic
+      // rejection: the model can correct the umbrella and keep the merge.
+      const proposedButInvalid = (Array.isArray(outline.new_umbrellas) ? outline.new_umbrellas : [])
+        .some((u) => String(u?.name ?? '').trim() === into);
+      if (proposedButInvalid)
+        errors.push(`合并 ${from} → ${into} 已跳过：新伞 ${into} 未通过校验（名称或 description 无效），无法创建`);
+      else
+        errors.push(`consolidation.into=${into} 不是现有技能或本次将新建的伞式技能，忽略 ${from}`);
       continue;
     }
     if (consolidations.length >= 3) {
@@ -282,7 +300,12 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
     }
     const absorbedInto = String(raw?.absorbed_into ?? '').trim();
     if (absorbedInto !== '' && !allowedTarget(absorbedInto)) {
-      errors.push(`prunings.${name} 的 absorbed_into=${absorbedInto} 不是现有技能或本次将新建的伞式技能，忽略`);
+      const proposedButInvalid = (Array.isArray(outline.new_umbrellas) ? outline.new_umbrellas : [])
+        .some((u) => String(u?.name ?? '').trim() === absorbedInto);
+      if (proposedButInvalid)
+        errors.push(`prunings.${name} 已跳过：吸收目标 ${absorbedInto} 未通过校验（名称或 description 无效），无法创建`);
+      else
+        errors.push(`prunings.${name} 的 absorbed_into=${absorbedInto} 不是现有技能或本次将新建的伞式技能，忽略`);
       continue;
     }
     prunings.push({ name, reason: String(raw?.reason ?? '').trim(), absorbedInto });
@@ -305,6 +328,10 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
     const bodyPayload = extractJSON(result.text);
     if (!bodyPayload || typeof bodyPayload.body !== 'string' || bodyPayload.body.trim() === '') {
       errors.push(`new_umbrellas.${umbrella.name} 正文不是合法的 body JSON`);
+      continue;
+    }
+    if (bodyPayload.body.trim().length > MAX_SKILL_CHARS) {
+      errors.push(`new_umbrellas.${umbrella.name}：正文 ${bodyPayload.body.trim().length} 字符，超过上限 ${MAX_SKILL_CHARS}`);
       continue;
     }
     newUmbrellas.push({ ...umbrella, body: bodyPayload.body.trim() });
@@ -440,11 +467,58 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     return { ok: false, error: `模型输出不是可解析的 JSON（truncated=${truncated === true}）`, plan: null, metrics };
 
   const managedNames = new Set(managed.map((s) => s.name));
-  const consolidations = [];
-  const prunings = [];
-  const newUmbrellas = [];
+  const allTitles = store.scanSkills().map((s) => s.name);
   const errors = [];
+  const newUmbrellas = [];
+  const prunings = [];
+  const proposedNames = new Set();
 
+  // Parse and validate umbrellas FIRST so that merges/prunings can only target
+  // ones that will actually exist. Otherwise a rejected umbrella (bad name,
+  // over-long description, duplicate) leaves later actions aimed at a skill
+  // that is never created.
+  const maxDesc = Number(config.maxDescriptionChars) > 0 ? Number(config.maxDescriptionChars) : 60;
+  for (const u of Array.isArray(parsed.new_umbrellas) ? parsed.new_umbrellas : []) {
+    const name = String(u?.name ?? '').trim();
+    const description = String(u?.description ?? '').trim();
+    const body = String(u?.body ?? '').trim();
+    if (!name || !description || body === '')
+      continue;
+    const nameError = validateSkillName(name);
+    if (nameError) {
+      errors.push(`new_umbrellas.${name}：${nameError}`);
+      continue;
+    }
+    const descError = validateDescription(description, maxDesc);
+    if (descError) {
+      errors.push(`new_umbrellas.${name}：${descError}`);
+      continue;
+    }
+    if (body.length > MAX_SKILL_CHARS) {
+      errors.push(`new_umbrellas.${name}：正文 ${body.length} 字符，超过上限 ${MAX_SKILL_CHARS}`);
+      continue;
+    }
+    if (proposedNames.has(name) || managedNames.has(name) || allTitles.includes(name)) {
+      errors.push(`new_umbrellas.${name} 已存在或重复，忽略`);
+      continue;
+    }
+    proposedNames.add(name);
+    newUmbrellas.push({ name, description, body, reason: String(u?.reason ?? '').trim() });
+  }
+  const allowedTarget = (name) => managedNames.has(name) || (proposedNames.has(name) && newUmbrellas.some((u) => u.name === name));
+  const rawUmbrellaNames = new Set((Array.isArray(parsed.new_umbrellas) ? parsed.new_umbrellas : [])
+    .map((u) => String(u?.name ?? '').trim()).filter((n) => n !== ''));
+  // Targets named by a rejected umbrella definition are guaranteed not to
+  // exist after apply; drop dependants now. Any other unknown target is left
+  // for #guardAutoPlan, which refuses it with a clear audit failure.
+  const invalidUmbrellaReason = (name) => {
+    if (rawUmbrellaNames.has(name) && !allowedTarget(name))
+      return `新伞 ${name} 未通过校验（名称或 description 无效，或正文为空/过长），无法创建`;
+    return '';
+  };
+
+  const consolidations = [];
+  const seenSources = new Set();
   for (const c of Array.isArray(parsed.consolidations) ? parsed.consolidations : []) {
     const from = String(c?.from ?? '').trim();
     const into = String(c?.into ?? '').trim();
@@ -456,6 +530,16 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     }
     if (from === into)
       continue;
+    if (seenSources.has(from)) {
+      errors.push(`consolidations 里源技能 ${from} 出现多次，只保留第一条`);
+      continue;
+    }
+    const invalidReason = invalidUmbrellaReason(into);
+    if (invalidReason !== '') {
+      errors.push(`合并 ${from} → ${into} 已跳过：${invalidReason}`);
+      continue;
+    }
+    seenSources.add(from);
     consolidations.push({
       from,
       into,
@@ -483,25 +567,17 @@ export async function planConsolidation(store, config, { llm, provider, model, s
       errors.push(`prunings.${name} 已列入合并归档，忽略重复的剪枝项`);
       continue;
     }
+    const absorbedInto = String(p?.absorbed_into ?? '').trim();
+    const invalidAbsorb = invalidUmbrellaReason(absorbedInto);
+    if (invalidAbsorb !== '') {
+      errors.push(`prunings.${name} 已跳过：吸收目标 ${invalidAbsorb}`);
+      continue;
+    }
     prunings.push({
       name,
       reason: String(p?.reason ?? '').trim(),
-      absorbedInto: String(p?.absorbed_into ?? '').trim(),
+      absorbedInto,
     });
-  }
-
-  for (const u of Array.isArray(parsed.new_umbrellas) ? parsed.new_umbrellas : []) {
-    const name = String(u?.name ?? '').trim();
-    const description = String(u?.description ?? '').trim();
-    const body = String(u?.body ?? '').trim();
-    if (!name || !description || body === '')
-      continue;
-    const nameError = validateSkillName(name);
-    if (nameError) {
-      errors.push(`new_umbrellas.${name}：${nameError}`);
-      continue;
-    }
-    newUmbrellas.push({ name, description, body, reason: String(u?.reason ?? '').trim() });
   }
 
   // Rule: a pruning without an absorption target is the deterministic pass's

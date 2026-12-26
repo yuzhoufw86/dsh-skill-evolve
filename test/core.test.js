@@ -382,6 +382,74 @@ test('signal collector skips tool-repeat for read-only/status tools but keeps it
   } finally { f.cleanup(); }
 });
 
+test('signal collector drops unattributable agents by default and honours signalIgnoreAgents', () => {
+  const f = fixture();
+  try {
+    // Default config: `unknown` agents are unattributable and never recorded.
+    const configured = resolveConfig({ skillsRoot: f.skillsRoot, logsRoot: f.logsRoot });
+    assert.equal(configured.signalIgnoreAgents, '^unknown$');
+    const collector = new SignalCollector({ store: f.store, config: configured });
+    const unknownExec = { name: 'shell', arguments: { cmd: 'x' }, agent: undefined };
+    for (let i = 0; i < 4; i++) collector.onToolResult(unknownExec, { isError: true, error: { message: 'boom' } });
+    assert.equal(f.store.state.signals.length, 0, 'unknown agents must not pollute the signal buffer');
+
+    // A real agent still records failures.
+    const realExec = { name: 'shell', arguments: { cmd: 'x' }, agent: { id: 'agent-real' } };
+    collector.onToolResult(realExec, { isError: false });
+    collector.onToolResult(realExec, { isError: false });
+    collector.onToolResult(realExec, { isError: false });
+    assert.ok(f.store.state.signals.some((s) => s.agentId === 'agent-real' && s.kind === 'tool-repeat'));
+
+    // Explicit exclusion patterns (session- prefix, from a config string).
+    const g = fixture();
+    try {
+      const config = resolveConfig({ skillsRoot: g.skillsRoot, logsRoot: g.logsRoot, signalIgnoreAgents: '^unknown$,^session-' });
+      const c2 = new SignalCollector({ store: g.store, config });
+      const sessExec = { name: 'shell', arguments: { cmd: 'x' }, agent: { id: 'session-abc' } };
+      for (let i = 0; i < 4; i++) c2.onToolResult(sessExec, { isError: false });
+      assert.equal(g.store.state.signals.length, 0, 'configured session- exclusion drops review-only sessions');
+      assert.equal(c2.push('session-abc', { kind: 'tool-repeat', tool: 'x', signature: 'x', detail: 'x', count: 3 }), null);
+      // Unknown regex is refused with a warning, not a crash.
+      const bad = new SignalCollector({ store: g.store, config: { enabled: true, signalIgnoreAgents: '[' } });
+      assert.equal(bad.agentExclusions.length, 0);
+    } finally { g.cleanup(); }
+  } finally { f.cleanup(); }
+});
+
+test('signal collector needs a full six-call chain of distinct tools before emitting tool-chain', () => {
+  const f = fixture();
+  try {
+    const collector = new SignalCollector({ store: f.store, config: { enabled: true } });
+    // pwsh repeated by itself is bookkeeping, not a reusable workflow.
+    const pwsh = { name: 'pwsh', arguments: { cmd: 'echo hi' }, agent: { id: 'agent-a' } };
+    for (let i = 0; i < 30; i++) collector.onToolResult(pwsh, { isError: false });
+    assert.equal(f.store.state.signals.some((s) => s.kind === 'tool-chain'), false,
+      'a single repeated shell command must not become a tool-chain signal');
+    // A real mixed chain a→b→c→d→e→f repeated three times is still captured.
+    const names = ['read', 'grep', 'pwsh', 'write', 'apply_patch', 'git'];
+    for (let round = 0; round < 3; round++) {
+      for (const name of names) {
+        const exec = { name, arguments: { cmd: `round-${round}-${name}` }, agent: { id: 'agent-b' } };
+        collector.onToolResult(exec, { isError: false });
+      }
+    }
+    assert.ok(f.store.state.signals.some((s) => s.kind === 'tool-chain' && s.agentId === 'agent-b'),
+      'a real six-tool chain repeated three times must be reported');
+  } finally { f.cleanup(); }
+});
+
+test('signal collector does not emit tool-repeat for plugin bookkeeping tools', async () => {
+  const f = fixture();
+  try {
+    const collector = new SignalCollector({ store: f.store, config: { enabled: true } });
+    for (const name of ['plugin_manager', 'memory_update', 'handoff_read']) {
+      const exec = { name, arguments: { cmd: 'same' }, agent: { id: 'agent-a' } };
+      for (let i = 0; i < 4; i++) collector.onToolResult(exec, { isError: false });
+    }
+    assert.equal(f.store.state.signals.some((s) => s.kind === 'tool-repeat'), false);
+  } finally { f.cleanup(); }
+});
+
 test('AutoEvolver ignores below-threshold turns and parks proposals unless autoApply is on', async () => {
   const f = fixture();
   try {
