@@ -32,7 +32,15 @@ import {
 } from './prompts.js';
 import { callModelResilient, extractJSON } from './propose.js';
 import { writeCuratorMemory } from './memory.js';
-import { MAX_SKILL_CHARS, skillHash, validateDescription, validateSkillName } from './store.js';
+import {
+  MAX_SKILL_CHARS,
+  MAX_SKILL_SECTIONS,
+  parseTopSections,
+  skillHash,
+  topSectionCount,
+  validateDescription,
+  validateSkillName,
+} from './store.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -163,6 +171,24 @@ function addModelMetrics(total, part) {
   return total;
 }
 
+/** Named `##` section titles in a raw skill body, matching the store's ceiling check. */
+function namedSectionTitles(raw) {
+  return new Set(
+    parseTopSections(String(raw ?? ''))
+      .filter((section) => section.title !== '')
+      .map((section) => section.title),
+  );
+}
+
+/** Named `##` titles inside a proposed appended section. */
+function incomingSectionTitles(section) {
+  return new Set(
+    parseTopSections(String(section ?? ''))
+      .filter((section) => section.title !== '')
+      .map((section) => section.title),
+  );
+}
+
 /**
  * Bounded fallback for consolidation when a single all-in-one JSON response
  * hits the model's output ceiling. The outline proposes only decisions; each
@@ -241,6 +267,10 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
   const allowedTarget = (name) => managedNames.has(name) || proposedNames.has(name) || store.readSkill(name) !== null;
   const consolidations = [];
   const seenSources = new Set();
+  // Every source named by a consolidation is claimed by that merge, even if
+  // the merge is later rejected. A duplicate pruning entry must not archive
+  // the source without merging its content.
+  const declaredSources = new Set();
   for (const raw of Array.isArray(outline.consolidations) ? outline.consolidations : []) {
     const from = String(raw?.from ?? '').trim();
     const into = String(raw?.into ?? '').trim();
@@ -252,6 +282,7 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
     }
     if (from === into)
       continue;
+    declaredSources.add(from);
     if (seenSources.has(from)) {
       errors.push(`consolidations 里源技能 ${from} 出现多次，只保留第一条`);
       continue;
@@ -334,6 +365,11 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
       errors.push(`new_umbrellas.${umbrella.name}：正文 ${bodyPayload.body.trim().length} 字符，超过上限 ${MAX_SKILL_CHARS}`);
       continue;
     }
+    const bodySections = topSectionCount(bodyPayload.body.trim());
+    if (bodySections > MAX_SKILL_SECTIONS) {
+      errors.push(`new_umbrellas.${umbrella.name}：正文已有 ${bodySections} 个二级小节，超过上限 ${MAX_SKILL_SECTIONS}`);
+      continue;
+    }
     newUmbrellas.push({ ...umbrella, body: bodyPayload.body.trim() });
     createdNames.add(umbrella.name);
     authoredOk += 1;
@@ -342,29 +378,65 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
   const finalConsolidations = [];
   const umbrellaByName = new Map(newUmbrellas.map((u) => [u.name, u]));
   const sourceByName = new Map(managed.map((s) => [s.name, s]));
+  // Reserve a section slot for each authoring call so two merges into a
+  // 23-section umbrella cannot both reach a model call and then fail at
+  // apply time. A placeholder is swapped for the real title on success and
+  // released on failure.
+  const plannedSectionTitles = new Map();
   for (const consolidation of consolidations) {
     if (proposedNames.has(consolidation.into) && !createdNames.has(consolidation.into)) {
       errors.push(`合并 ${consolidation.from} → ${consolidation.into} 已跳过：新伞正文未生成`);
       continue;
     }
-    authoredAttempts += 1;
     const source = { ...(sourceByName.get(consolidation.from) ?? { name: consolidation.from }), reason: consolidation.reason };
-    const target = umbrellaByName.get(consolidation.into)
+    const targetRecord = umbrellaByName.get(consolidation.into);
+    const target = targetRecord
       ?? { name: consolidation.into, description: store.readSkill(consolidation.into)?.description ?? '' };
+    const targetRaw = targetRecord?.body ?? store.readSkill(consolidation.into)?.raw ?? null;
+    let pendingTitle = null;
+    let reservedTarget = null;
+    if (targetRaw !== null) {
+      if (!plannedSectionTitles.has(consolidation.into))
+        plannedSectionTitles.set(consolidation.into, namedSectionTitles(targetRaw));
+      reservedTarget = plannedSectionTitles.get(consolidation.into);
+      if (reservedTarget.size + 1 > MAX_SKILL_SECTIONS) {
+        errors.push(`合并 ${consolidation.from} → ${consolidation.into} 已跳过：合并目标 ${consolidation.into} 已有 ${reservedTarget.size}/${MAX_SKILL_SECTIONS} 个二级小节，没有剩余追加位；请改为新建伞式技能或先精简目标`);
+        continue;
+      }
+      pendingTitle = `__pending_merge__${consolidation.from}`;
+      reservedTarget.add(pendingTitle);
+    }
+    authoredAttempts += 1;
     const result = await stage(
       buildConsolidationSectionPrompt({ source, target }),
       '（上次输出超过 token 上限被截断。本次只为当前这一组合并写一个小节，压缩到约 1000 字符以内，只输出 {"section":"..."} 并确保 JSON 完整闭合。）',
     );
     if (result.error || result.truncated) {
+      if (reservedTarget !== null)
+        reservedTarget.delete(pendingTitle);
       errors.push(`合并 ${consolidation.from} → ${consolidation.into} 小节生成失败：${result.error ?? '输出被截断'}`);
       continue;
     }
     const sectionPayload = extractJSON(result.text);
     if (!sectionPayload || typeof sectionPayload.section !== 'string') {
+      if (reservedTarget !== null)
+        reservedTarget.delete(pendingTitle);
       errors.push(`合并 ${consolidation.from} → ${consolidation.into} 小节不是合法的 section JSON`);
       continue;
     }
-    finalConsolidations.push({ ...consolidation, section: sectionPayload.section.trim() });
+    const section = sectionPayload.section.trim();
+    if (reservedTarget !== null) {
+      reservedTarget.delete(pendingTitle);
+      const incoming = incomingSectionTitles(section);
+      const projected = new Set([...reservedTarget, ...incoming]).size;
+      if (projected > MAX_SKILL_SECTIONS) {
+        errors.push(`合并 ${consolidation.from} → ${consolidation.into} 已跳过：追加后将达到 ${projected} 个二级小节，超过上限 ${MAX_SKILL_SECTIONS}；请改为新建伞式技能或先精简目标`);
+        continue;
+      }
+      for (const title of incoming)
+        reservedTarget.add(title);
+    }
+    finalConsolidations.push({ ...consolidation, section });
     authoredOk += 1;
   }
 
@@ -373,7 +445,7 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
 
   const finalPrunings = [];
   const orphanPrunings = [];
-  const consolidatedSources = new Set(finalConsolidations.map((c) => c.from));
+  const consolidatedSources = declaredSources;
   for (const pruning of prunings) {
     if (pruning.absorbedInto === '') {
       orphanPrunings.push(pruning);
@@ -383,7 +455,7 @@ async function planConsolidationStaged(store, config, { llm, provider, model, si
     // A source that is already being merged/archived above needs no second
     // pruning pass; counting it twice reported a false "skill does not exist".
     if (consolidatedSources.has(pruning.name)) {
-      errors.push(`prunings.${pruning.name} 已列入合并归档，忽略重复的剪枝项`);
+      errors.push(`prunings.${pruning.name} 已列入合并计划，忽略重复的剪枝项`);
       continue;
     }
     if (proposedNames.has(pruning.absorbedInto) && !createdNames.has(pruning.absorbedInto)) {
@@ -420,6 +492,7 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     description: s.description,
     bytes: s.bytes,
     useCount: store.state.skills?.[s.name]?.useCount ?? 0,
+    sections: topSectionCount(s.raw),
     data: s.data,
   }));
   if (managed.length < 2)
@@ -498,6 +571,11 @@ export async function planConsolidation(store, config, { llm, provider, model, s
       errors.push(`new_umbrellas.${name}：正文 ${body.length} 字符，超过上限 ${MAX_SKILL_CHARS}`);
       continue;
     }
+    const bodySections = topSectionCount(body);
+    if (bodySections > MAX_SKILL_SECTIONS) {
+      errors.push(`new_umbrellas.${name}：正文已有 ${bodySections} 个二级小节，超过上限 ${MAX_SKILL_SECTIONS}`);
+      continue;
+    }
     if (proposedNames.has(name) || managedNames.has(name) || allTitles.includes(name)) {
       errors.push(`new_umbrellas.${name} 已存在或重复，忽略`);
       continue;
@@ -506,6 +584,7 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     newUmbrellas.push({ name, description, body, reason: String(u?.reason ?? '').trim() });
   }
   const allowedTarget = (name) => managedNames.has(name) || (proposedNames.has(name) && newUmbrellas.some((u) => u.name === name));
+  const proposedBodies = new Map(newUmbrellas.map((u) => [u.name, u.body]));
   const rawUmbrellaNames = new Set((Array.isArray(parsed.new_umbrellas) ? parsed.new_umbrellas : [])
     .map((u) => String(u?.name ?? '').trim()).filter((n) => n !== ''));
   // Targets named by a rejected umbrella definition are guaranteed not to
@@ -519,6 +598,8 @@ export async function planConsolidation(store, config, { llm, provider, model, s
 
   const consolidations = [];
   const seenSources = new Set();
+  const declaredSources = new Set();
+  const plannedSectionTitles = new Map();
   for (const c of Array.isArray(parsed.consolidations) ? parsed.consolidations : []) {
     const from = String(c?.from ?? '').trim();
     const into = String(c?.into ?? '').trim();
@@ -530,6 +611,7 @@ export async function planConsolidation(store, config, { llm, provider, model, s
     }
     if (from === into)
       continue;
+    declaredSources.add(from);
     if (seenSources.has(from)) {
       errors.push(`consolidations 里源技能 ${from} 出现多次，只保留第一条`);
       continue;
@@ -540,16 +622,33 @@ export async function planConsolidation(store, config, { llm, provider, model, s
       continue;
     }
     seenSources.add(from);
+    const section = String(c?.section ?? '').trim();
+    if (section !== '') {
+      const targetRaw = proposedBodies.get(into) ?? store.readSkill(into)?.raw ?? null;
+      if (targetRaw !== null) {
+        if (!plannedSectionTitles.has(into))
+          plannedSectionTitles.set(into, namedSectionTitles(targetRaw));
+        const titles = plannedSectionTitles.get(into);
+        const incoming = incomingSectionTitles(section);
+        const projected = new Set([...titles, ...incoming]).size;
+        if (projected > MAX_SKILL_SECTIONS) {
+          errors.push(`合并 ${from} → ${into} 已跳过：追加后将达到 ${projected} 个二级小节，超过上限 ${MAX_SKILL_SECTIONS}；请改为新建伞式技能或先精简目标`);
+          continue;
+        }
+        for (const title of incoming)
+          titles.add(title);
+      }
+    }
     consolidations.push({
       from,
       into,
       reason: String(c?.reason ?? '').trim(),
-      section: String(c?.section ?? '').trim(),
+      section,
     });
   }
 
   const prunedSeen = new Set();
-  const mergedSources = new Set(consolidations.map((c) => c.from));
+  const mergedSources = declaredSources;
   for (const p of Array.isArray(parsed.prunings) ? parsed.prunings : []) {
     const name = String(p?.name ?? '').trim();
     if (!name)
@@ -564,7 +663,7 @@ export async function planConsolidation(store, config, { llm, provider, model, s
       continue;
     }
     if (mergedSources.has(name)) {
-      errors.push(`prunings.${name} 已列入合并归档，忽略重复的剪枝项`);
+      errors.push(`prunings.${name} 已列入合并计划，忽略重复的剪枝项`);
       continue;
     }
     const absorbedInto = String(p?.absorbed_into ?? '').trim();

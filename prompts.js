@@ -7,6 +7,7 @@
  */
 
 import { UNTRUSTED_NOTICE, wrapUntrusted } from './safety.js';
+import { MAX_SKILL_SECTIONS } from './store.js';
 
 const AUTHORING_STANDARDS = [
   '写作标准：',
@@ -15,7 +16,7 @@ const AUTHORING_STANDARDS = [
   '- 正文尽量精炼，只把稳定、可复用的方法沉淀为技能；不要记录一次性的任务结果、密钥或个人隐私。',
   '- 已有同主题技能时必须用 action=patch 把新经验并入已有技能，不要新建近重复技能。',
   '- patch 的 section 是追加到目标技能末尾的新 Markdown 小节，带 ## 标题，不要重抄整篇技能。',
-  '- 单个技能最多 24 个二级小节：追加前先看清单标出的已有小节数，已满或接近上限时改用 edits 合并改写已有小节，不要新增小节。',
+  `- 单个技能最多 ${MAX_SKILL_SECTIONS} 个二级小节：追加前先看清单标出的已有小节数，已满或接近上限时改用 edits 合并改写已有小节，不要新增小节。`,
   '- patch 的 edits 是就地改写：[{ "old_text": "原文中恰好出现一次的片段", "new_text": "替换后的内容" }]。纠正已有技能里的错误说法、合并重复段落时用它改写原文，而不是在末尾再追加一段矛盾的话。edits 最多 5 条，old_text 必须逐字来自原文。',
   '- 修改已有技能时必须带 base_hash：把清单里该技能给出的 hash 原样填上。清单显示正文摘录被截断时，摘录不是完整原文；只用能看到原文的技能做 edits，或改用 section 追加。',
   '- 对已存在但不属于本插件的普通技能：只能就地改写（edits）或追加（section），都必须带 base_hash；不要新建同名技能或近重复技能，我们不会接管它的 managed_by 标记。',
@@ -65,7 +66,7 @@ function inventoryBlock(existingNames) {
     const excerpt = typeof s === 'string' ? '' : String(s?.excerpt ?? '').replace(/\s+/g, ' ').slice(0, 300);
     const hash = typeof s === 'object' && s?.hash ? ` [hash: ${s.hash}${s.excerptTruncated ? '；摘录截断，非完整原文' : ''}]` : '';
     const unowned = typeof s === 'object' && s?.managed === false ? '（非受管普通技能）' : '';
-    const sections = typeof s === 'object' && Number.isFinite(s?.sections) ? `（已有二级小节 ${s.sections}/24）` : '';
+    const sections = typeof s === 'object' && Number.isFinite(s?.sections) ? `（已有二级小节 ${s.sections}/${MAX_SKILL_SECTIONS}）` : '';
     lines.push(`- ${name}${desc ? `：${desc}` : ''}${hash}${unowned}${sections}${excerpt ? `\n    正文摘录：${excerpt}` : ''}`);
   }
   if (existingNames.length > 200)
@@ -176,13 +177,15 @@ export function buildMaintenancePrompt({ pending = [], existingNames = null, now
 export function buildConsolidationPrompt({ managedSkills = [] } = {}) {
   const inventory = managedSkills.map((s) => {
     const category = s.data?.category ? `；分类 ${s.data.category}` : '';
-    return `- ${s.name}：${s.description || '(无描述)'}（${s.bytes ?? 0} 字符；使用 ${s.useCount ?? 0} 次${category}）`;
+    const slots = Number.isFinite(s.sections) ? `；已有二级小节 ${s.sections}/${MAX_SKILL_SECTIONS}（剩余 ${Math.max(0, MAX_SKILL_SECTIONS - s.sections)}）` : '';
+    return `- ${s.name}：${s.description || '(无描述)'}（${s.bytes ?? 0} 字符；使用 ${s.useCount ?? 0} 次${category}${slots}）`;
   }).join('\n');
   return [
     '你是 DSH 的技能库策展器。目标：让技能库收敛为类级伞式技能，而不是持续增生的窄技能。',
     '只允许对下面列出的受管技能提出合并/归档；pinned 或 cron 绑定的技能绝不归档。',
     '请提出一个合并计划：可新建类级伞式技能（new_umbrellas），把窄技能的稳定内容写入伞式技能的新小节（consolidations），并在确有必要时剪枝（prunings）。',
     '为避免单次输出过长而截断：最多提出 2 个 new_umbrellas 和 3 组 consolidations，只选择最有复用价值的合并；每个 body 或 section 都写得紧凑，优先保留可执行步骤和验证，不要复制整篇原文或空泛模板。',
+    `每个目标技能最多 ${MAX_SKILL_SECTIONS} 个二级小节；每次 consolidations 追加一个带 "## " 的 section 会占 1 个名额。清单标出的已有小节数已满或剩余名额不足时，不得把合并指向该目标：改选还有名额的伞式技能，或新建伞式技能承载；若计划向新伞追加合并小节，其 body 不超过 ${MAX_SKILL_SECTIONS - 1} 个二级小节，为合并预留至少 1 个名额。否则跳过该合并，不要硬塞。`,
     '不要只因为使用次数为 0 就剪枝；需要合并时给出具体的 section 内容以及 absorbed_into。',
     '只输出一个 JSON 对象，不要输出 Markdown 代码围栏或解释文字。格式：',
     '{',
@@ -205,12 +208,14 @@ export function buildConsolidationPrompt({ managedSkills = [] } = {}) {
 export function buildConsolidationOutlinePrompt({ managedSkills = [] } = {}) {
   const inventory = managedSkills.map((s) => {
     const category = s.data?.category ? `；分类 ${s.data.category}` : '';
-    return `- ${s.name}：${s.description || '(无描述)'}（${s.bytes ?? 0} 字符；使用 ${s.useCount ?? 0} 次${category}）`;
+    const slots = Number.isFinite(s.sections) ? `；已有二级小节 ${s.sections}/${MAX_SKILL_SECTIONS}（剩余 ${Math.max(0, MAX_SKILL_SECTIONS - s.sections)}）` : '';
+    return `- ${s.name}：${s.description || '(无描述)'}（${s.bytes ?? 0} 字符；使用 ${s.useCount ?? 0} 次${category}${slots}）`;
   }).join('\n');
   return [
     '你是 DSH 的技能库策展器。这是分阶段合并的第一步：只做合并决策，不撰写任何正文或小节。',
     '只允许对下面列出的受管技能提出合并/归档；pinned 或 cron 绑定的技能绝不归档。',
     '最多提出 2 个 new_umbrellas 和 3 组 consolidations，只保留最有复用价值的合并；不需要合并或多个候选优先级不足时宁可少提。',
+    `每个目标技能最多 ${MAX_SKILL_SECTIONS} 个二级小节；每次 consolidations 追加的小节会占 1 个名额。清单标出的已有小节数已满或剩余名额不足时，不得把合并指向该目标：改选还有名额的伞式技能，或新建伞式技能承载；否则跳过该合并。`,
     '不要只因为使用次数为 0 就剪枝；需要剪枝时 absorbed_into 必须指向已存在的受管技能或本次将新建的伞式技能。',
     '本阶段不要输出 body 或 section 字段，正文会在后续步骤单独生成。只输出一个 JSON 对象，不要输出 Markdown 代码围栏或解释文字。格式：',
     '{',
@@ -236,6 +241,7 @@ export function buildUmbrellaBodyPrompt({ umbrella = {} } = {}) {
     '你是 DSH 技能编辑。为下面这一个新伞式技能撰写完整正文。',
     '只输出一个 JSON 对象：{"body":"..."}。不要输出 frontmatter、解释文字或 Markdown 代码围栏。',
     '正文从一级标题开始，写清何时使用、可执行流程与验证方法；只沉淀稳定可复用的做法，不虚构具体项目事实。',
+    `正文最多包含 ${MAX_SKILL_SECTIONS - 1} 个二级小节，为后续合并小节预留至少 1 个追加位。`,
     '篇幅保持紧凑（建议不超过 3000 字符），优先保证步骤准确、JSON 字符串完整闭合。',
     '',
     wrapUntrusted('umbrella-metadata', JSON.stringify(metadata, null, 2)),
@@ -252,7 +258,7 @@ export function buildConsolidationSectionPrompt({ source = {}, target = {} } = {
   return [
     '你是 DSH 技能编辑。下面这一组技能合并会把源技能归档，并把一段新的小节追加到目标技能末尾。',
     '只输出一个 JSON 对象：{"section":"..."}。不要输出解释文字或 Markdown 代码围栏。',
-    'section 必须以二级标题（## ）开头，只提炼源技能中值得保留的稳定流程、判据与验证；不要重复整篇源技能，不要输出 frontmatter。',
+    'section 必须以二级标题（## ）开头，只输出这一个顶层二级小节（更细的分点用 ### 或列表），只提炼源技能中值得保留的稳定流程、判据与验证；不要重复整篇源技能，不要输出 frontmatter。',
     '篇幅保持紧凑（建议不超过 1800 字符），优先保证内容可执行且 JSON 字符串完整闭合。',
     '',
     wrapUntrusted('consolidation-metadata', JSON.stringify(metadata, null, 2)),

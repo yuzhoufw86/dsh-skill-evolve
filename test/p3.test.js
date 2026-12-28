@@ -135,6 +135,15 @@ function baseConfig(f, overrides = {}) {
   });
 }
 
+function manySectionBody(title, count) {
+  const sections = [];
+  for (let i = 0; i < count; i++) {
+    const tag = `${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`;
+    sections.push(`## Fixture topic ${tag}\n\nKeep workflow step ${i * 37 + 11} dated, tagged and traceable in the audit log for marker ${tag}.`);
+  }
+  return `# ${title}\n\n${sections.join('\n\n')}\n`;
+}
+
 test('staged umbrella with an over-long description is rejected early and its dependants are skipped', async () => {
   const f = fixture();
   try {
@@ -516,5 +525,98 @@ test('bounded consolidation skips a failed umbrella and still applies safe indep
     assert.ok(f.store.readSkill('packaged-workflow'), 'pruning into a missing umbrella must be skipped');
     assert.match(f.store.readSkill('prune-workflow').raw, /## Beta workflow/);
     assert.equal(f.store.readSkill('beta-workflow'), null);
+  } finally { f.cleanup(); }
+});
+
+test('consolidation refuses merges past the section ceiling at plan time and never prunes their sources', async () => {
+  const f = fixture();
+  try {
+    seedSkills(f.store);
+    f.store.createSkill({
+      name: 'full-umbrella',
+      description: 'Umbrella already holding the maximum number of sections',
+      body: manySectionBody('Full umbrella', 24),
+    });
+    const fullRaw = f.store.readSkill('full-umbrella').raw;
+    const payload = {
+      new_umbrellas: [],
+      consolidations: [
+        { from: 'alpha-workflow', into: 'full-umbrella', reason: 'would overflow the ceiling', section: '## Alpha workflow\n\n1. Run the alpha fixture and verify its marker.' },
+        { from: 'prune-workflow', into: 'beta-workflow', reason: 'fits in a roomy umbrella', section: '## Pruned workflow\n\n1. Run the pruned fixture and verify its marker.' },
+      ],
+      prunings: [{ name: 'alpha-workflow', absorbed_into: 'full-umbrella', reason: 'must not archive when the merge was rejected' }],
+    };
+    const prompts = [];
+    const fc = fakeCtx({
+      stream: chunks(payload),
+      onStream: (request) => {
+        prompts.push(request.messages.flatMap((m) => m.content.map((part) => part.text ?? '')).join('\n'));
+      },
+    });
+    const config = baseConfig(f, { autoCurateApply: true, consolidate: true });
+    const curator = new AutoCurator({ ctx: fc.ctx, store: f.store, config, logger: fc.ctx.logger });
+    const result = await curator.maybeRun({ force: true });
+
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /full-umbrella[^\n]*已有二级小节 24\/24（剩余 0）/);
+    assert.equal(result.consolidation.status, 'applied');
+    assert.deepEqual(result.consolidation.planned, { newUmbrellas: 0, consolidations: 1, prunings: 0 });
+    assert.equal(result.consolidation.appliedFailures.length, 0);
+    const lines = result.consolidation.lines.join('\n');
+    assert.match(lines, /合并 alpha-workflow → full-umbrella 已跳过：追加后将达到 25 个二级小节，超过上限 24/);
+    assert.match(lines, /prunings\.alpha-workflow 已列入合并计划，忽略重复的剪枝项/);
+    assert.equal(f.store.readSkill('full-umbrella').raw, fullRaw, 'full umbrella stays untouched');
+    assert.ok(f.store.readSkill('alpha-workflow'), 'rejected merge source must not be pruned away');
+    assert.equal(f.store.readSkill('prune-workflow'), null);
+    assert.match(f.store.readSkill('beta-workflow').raw, /## Pruned workflow/);
+  } finally { f.cleanup(); }
+});
+
+test('staged consolidation reserves remaining section slots before authoring and skips overflow', async () => {
+  const f = fixture();
+  try {
+    seedSkills(f.store);
+    f.store.createSkill({
+      name: 'near-full-umbrella',
+      description: 'Umbrella with exactly one section slot remaining',
+      body: manySectionBody('Near full umbrella', 23),
+    });
+    const outline = {
+      new_umbrellas: [],
+      consolidations: [
+        { from: 'alpha-workflow', into: 'near-full-umbrella', reason: 'first merge takes the last slot' },
+        { from: 'beta-workflow', into: 'near-full-umbrella', reason: 'second merge would pass the ceiling' },
+      ],
+      prunings: [],
+    };
+    const requests = [];
+    const fc = fakeCtx({
+      streams: [
+        truncatedChunks(),
+        truncatedChunks(),
+        chunks(outline),
+        chunks({ section: '## Alpha workflow\n\n1. Run the alpha fixture and verify its marker.' }),
+      ],
+      onStream: (request) => {
+        requests.push(request.messages.flatMap((m) => m.content.map((part) => part.text ?? '')).join('\n'));
+      },
+    });
+    const config = baseConfig(f, { autoCurateApply: true, consolidate: true });
+    const curator = new AutoCurator({ ctx: fc.ctx, store: f.store, config, logger: fc.ctx.logger });
+    const result = await curator.maybeRun({ force: true });
+
+    assert.equal(requests.length, 4, 'only the first merge gets a section-authoring call');
+    assert.match(requests[2], /near-full-umbrella[^\n]*已有二级小节 23\/24（剩余 1）/);
+    assert.equal(result.consolidation.status, 'applied');
+    assert.deepEqual(result.consolidation.planned, { newUmbrellas: 0, consolidations: 1, prunings: 0 });
+    assert.equal(result.consolidation.appliedFailures.length, 0);
+    const lines = result.consolidation.lines.join('\n');
+    assert.match(lines, /合并 beta-workflow → near-full-umbrella 已跳过：合并目标 near-full-umbrella 已有 24\/24 个二级小节，没有剩余追加位/);
+    assert.equal(f.store.readSkill('alpha-workflow'), null);
+    assert.ok(f.store.readSkill('beta-workflow'), 'overflowing merge source must remain');
+    const umbrella = f.store.readSkill('near-full-umbrella');
+    assert.equal(f.store.readSkill('near-full-umbrella').raw.match(/^## /gm).length, 24);
+    assert.match(umbrella.raw, /## Alpha workflow/);
+    assert.doesNotMatch(umbrella.raw, /## Beta workflow/);
   } finally { f.cleanup(); }
 });

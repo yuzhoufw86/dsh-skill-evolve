@@ -3,6 +3,26 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.6] - 2026-12-28
+
+### Fixed
+
+- **Curator section ceiling**: LLM umbrella consolidation now applies the
+  `MAX_SKILL_SECTIONS` (24) ceiling at plan time, before authoring or applying.
+  Managed skill inventories in both the all-in-one and staged prompts show
+  `已有二级小节 n/24（剩余 m）`, and the planner is told not to target a full
+  umbrella. The staged path reserves one slot per section-authoring call, so
+  two merges into a 23-section umbrella can no longer both call the model and
+  then fail at apply time. Over-ceiling merges are skipped with an explicit
+  reason, and a new umbrella body over 24 sections is rejected during
+  validation. This fixes the 2026-12-27 curator pass that failed both merges
+  (`call-repeat-guard` and `bulk-fetch-fallback-reporting` →
+  `tool-call-reliability`) after the umbrella had reached 24 sections.
+- **No archive without merge**: a source named by a consolidation stays
+  claimed even if that merge is rejected. A duplicate pruning entry for the
+  same source is now ignored, so a rejected merge can no longer be followed by
+  archiving the source without its content being merged.
+
 ## [0.6.5] - 2026-12-26
 
 ### Fixed

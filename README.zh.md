@@ -19,7 +19,7 @@ npm 包名为 `dsh-skill-evolve-plugin`；DSH 内部插件 id、`managed_by` 标
 
 ## 环境要求
 
-- DSH `^0.3.0-rc.3`（`engines.dsh`）。目前在 Windows 的 DSH Desktop `0.3.0-rc.3` 上开发与验证；
+- DSH `^0.4.0-alpha.1`（`engines.dsh`）。目前在 Windows 的 DSH Desktop `0.4.0-alpha.1` 上开发与验证；
   其他 DSH 版本和平台尚未验证。
 - DSH profile 中已配置的模型 provider/model。默认复用 `commandcode` provider 与
   `deepseek/deepseek-v4.1-flash`；该路由不可用时不会悄悄切换到其他 provider 或密钥，
@@ -31,7 +31,7 @@ npm 包名为 `dsh-skill-evolve-plugin`；DSH 内部插件 id、`managed_by` 标
 安装已上传的 GitHub Release tarball：
 
 ```sh
-dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.4/dsh-skill-evolve-plugin-0.6.4.tgz"
+dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.6/dsh-skill-evolve-plugin-0.6.6.tgz"
 ```
 
 后续版本的 GitHub Release tarball 可用 `dsh plugin --profile <profile> add <tarball-url>` 安装。该包尚未发布到 npm。
