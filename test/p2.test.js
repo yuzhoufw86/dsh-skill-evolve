@@ -224,7 +224,7 @@ test('apply_pending mode=reject removes the proposal without writing and audits 
     f.store.addPendingProposal({ id: 'prop-reject-1', at: new Date().toISOString(), agentId: 'agent-p2', source: 'auto-evolve', trigger: 'correction', provenance: { provider: 'commandcode', model: 'fixture/model' }, skills: [proposal()] });
     assert.equal(f.store.pendingProposals().length, 1);
     const tool = tools.find((t) => t.name === 'skill_evolve_apply_pending');
-    assert.deepEqual(tool.parameters.properties.mode.enum, ['plan', 'apply', 'reject']);
+    assert.deepEqual(tool.parameters.properties.mode.enum, ['plan', 'apply', 'reject', 'edit']);
     const plan = await tool.execute({ mode: 'plan' }, {});
     assert.match(plan.report, /p2-fixture/);
     assert.equal(f.store.pendingProposals().length, 1, 'plan keeps the proposal');

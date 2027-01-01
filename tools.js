@@ -14,6 +14,7 @@ import { MAX_SKILL_SECTIONS, PLUGIN_ID, topSectionCount, skillHash } from './sto
 import { closeWatchesForSkill, describeOutcome, ensureWatches } from './watch.js';
 import { budgetStatus, formatTelemetry, recordModelCall } from './telemetry.js';
 import { writeReviewReport } from './reviewReport.js';
+import { createReviewService } from './review.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
@@ -57,6 +58,7 @@ export function buildTools(runtime) {
   const { ctx, store, config, signals, logger } = runtime;
 
   const modelFor = async () => resolveModel(ctx, config);
+  const reviewer = runtime.reviewer ?? (runtime.reviewer = createReviewService(runtime));
   // Include a short body excerpt plus the content hash the model must echo as
   // base_hash for in-place edits: the model must see enough of an existing
   // skill to patch it coherently and can only rewrite what it was shown.
@@ -348,13 +350,21 @@ export function buildTools(runtime) {
       name: 'skill_evolve_apply_pending',
       description:
         '查看并应用自动复盘产生的待确认技能提案（autoEvolve 开启且 autoApply 关闭时自动产生）。'
-        + 'mode=plan 只列出提案内容，mode=apply 才真正写入技能文件，mode=reject 拒绝并移除该提案（不写盘）；不传 proposalId 表示最新一条。',
+        + 'mode=plan 只列出提案内容，mode=apply 才真正写入技能文件，mode=reject 拒绝并移除该提案（不写盘）；'
+        + 'mode=edit 先用完整的 skills 数组替换该提案并重新校验（仅保存编辑，不写盘），之后可再 plan/apply/reject。'
+        + 'mode=edit 的字段与模型提案一致：action/name/description/rationale/body/section/edits/base_hash/support_files（也接受 camelCase 的 baseHash/supportFiles）。'
+        + '不传 proposalId 表示最新一条。面板里的批准/拒绝也走同一套校验、备份、写后观察与审计。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          mode: { type: 'string', enum: ['plan', 'apply', 'reject'], description: '默认 plan。' },
+          mode: { type: 'string', enum: ['plan', 'apply', 'reject', 'edit'], description: '默认 plan。' },
           proposalId: { type: 'string', description: '要应用的提案 id；留空表示最新一条。' },
+          skills: {
+            type: 'array',
+            description: '仅 mode=edit 使用：完整替换后的技能条目数组，格式同模型提案 JSON 的 skills。',
+            items: { type: 'object', additionalProperties: true },
+          },
         },
         required: [],
       },
@@ -363,58 +373,8 @@ export function buildTools(runtime) {
         render: (args, value) => text(value?.report ?? ''),
       },
       async execute(args, exec) {
-        const pending = store.pendingProposals();
-        if (pending.length === 0)
-          return { report: '没有待确认的提案。' };
-        const wanted = typeof args?.proposalId === 'string' ? args.proposalId.trim() : '';
-        const record = wanted !== ''
-          ? pending.find((p) => p.id === wanted)
-          : pending[pending.length - 1];
-        if (!record)
-          return { report: `找不到提案 ${wanted}。` };
-        const lines = [`提案 ${record.id}（${record.at}）`];
-        const prov = record.provenance ?? null;
-        lines.push(`来源: ${record.trigger ?? record.source ?? '—'}${prov?.signalCount !== undefined ? ` · 信号 ${prov.signalCount} 条` : ''}${prov?.model ? ` · 模型 ${prov.provider ?? '?'}/${prov.model}` : ''}${prov?.agentId ? ` · agent ${prov.agentId}` : ''}`);
-        if (Array.isArray(record.safetyWarnings) && record.safetyWarnings.length > 0)
-          lines.push(`安全提醒: ${record.safetyWarnings.map((w) => w.title ?? w.rule).join('；')}（确认后再 apply）`);
-        const names = (record.skills ?? []).map((s) => s.name).join(', ');
-        for (const s of record.skills ?? []) {
-          lines.push(`- [${s.action}] ${s.name}`);
-          lines.push(`    description: ${s.description}`);
-          if (s.rationale !== '')
-            lines.push(`    rationale: ${s.rationale}`);
-        }
-        const mode = args?.mode ?? 'plan';
-        if (mode === 'reject') {
-          store.removePendingProposal(record.id);
-          store.audit({
-            op: 'review.rejected',
-            skill: names,
-            proposalId: record.id,
-            ...(record.trigger ? { trigger: record.trigger } : {}),
-            reason: '用户拒绝该提案，不写入技能',
-          });
-          return { report: `${lines.join('\n')}\n\n✗ 已拒绝并移除提案 ${record.id}（技能库未改动）。` };
-        }
-        if (mode !== 'apply')
-          return { report: `${lines.join('\n')}\n\n（mode=apply 才会写入技能文件）` };
-        const rt = {
-          ctx, store, config, signals, logger,
-          agent: exec?.agent ?? null,
-          memoryScope: config.memoryScope === 'workspace' ? 'workspace' : 'global',
-          provenance: prov
-            ? { ...prov, confirmedBy: 'user', confirmedAt: new Date().toISOString() }
-            : { id: record.id, trigger: record.source ?? 'auto-evolve', agentId: record.agentId ?? null },
-        };
-        const result = await applyProposal(record.skills ?? [], store, { runtime: rt });
-        for (const a of result.applied)
-          lines.push(`✓ ${a.action} ${a.name} 已写入`);
-        for (const f of result.failed)
-          lines.push(`✗ ${f.action} ${f.name} 失败：${f.error}`);
-        // applyProposal writes one memory record per applied skill itself.
-        if (result.failed.length === 0)
-          store.removePendingProposal(record.id);
-        return { report: lines.join('\n') };
+        const result = await reviewer.act(args?.mode ?? 'plan', args?.proposalId, { skills: args?.skills }, exec);
+        return { report: result.report };
       },
     },
 

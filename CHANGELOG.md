@@ -3,6 +3,52 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.8] - 2026-12-29
+
+### Changed
+
+- The **技能演化** review dialog is compact now: 410px wide by 320px tall at
+  most, with tighter padding, one-line empty state and shorter hint copy.
+- Skill descriptions, patch previews, new bodies and support files start
+  collapsed behind a per-skill disclosure; expanding one preview keeps its
+  text height bounded and the dialog itself scrolls.
+- The inline proposal editor uses a shorter textarea, reducing its footprint
+  without changing edit/validate behavior.
+
+## [0.6.7] - 2026-12-29
+
+### Added
+
+- **In-GUI human review panel**: a plain-JS `./client` entry registers a
+  “技能演化” launcher with a pending badge in the conversation composer dock.
+  It renders each pending proposal's create body or patch before/after preview,
+  metadata and safety reminders, and lets a person approve, reject or edit the
+  proposal JSON before approval. Approve reuses the existing validation,
+  backup, post-write watch and audit path; reject leaves the library untouched.
+- **`skill_evolve_apply_pending mode=edit`**: replace a pending proposal's
+  `skills` array and re-run the same `validateProposal` used at apply time
+  without writing any skill file. `edit` records `review.edited` and an
+  `editedAt` timestamp, then `plan`/`apply`/`reject` continue as before.
+- **Partial-apply safety**: when one skill in a proposal lands and another
+  fails, only the failed entries stay pending (with their error removed from
+  the stored entry) so retrying does not duplicate a successful write.
+- **Review route** (`GET/POST /skill-evolve/review`, `auth: 'required'`): an
+  exact, same-origin JSON endpoint backing the panel. Its handler rejects
+  foreign `Origin`, cross-site mutation requests, non-JSON mutations, unknown
+  actions and bodies over 512 KiB. Registration waits for the optional
+  `webServer` service through a scoped effect, so plugins that mount before
+  the web server still get the route, while headless hosts keep mounting
+  tools normally.
+- Tests for edit validation, patch `baseHash` round-trip, reject, partial
+  failure/retry, HTTP origin/content-type guards and client slot registration
+  (`test/review.test.js`, `test/review-panel.test.js`).
+
+### Fixed
+
+- Wait for the host `webServer` service before registering the review route.
+  Reading `ctx.get('webServer')` during `apply()` returned `undefined` when
+  the plugin loaded first, leaving the running GUI panel stuck on HTTP 404.
+
 ## [0.6.6] - 2026-12-28
 
 ### Fixed

@@ -31,7 +31,7 @@ npm 包名为 `dsh-skill-evolve-plugin`；DSH 内部插件 id、`managed_by` 标
 安装已上传的 GitHub Release tarball：
 
 ```sh
-dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.6/dsh-skill-evolve-plugin-0.6.6.tgz"
+dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.8/dsh-skill-evolve-plugin-0.6.8.tgz"
 ```
 
 后续版本的 GitHub Release tarball 可用 `dsh plugin --profile <profile> add <tarball-url>` 安装。该包尚未发布到 npm。
@@ -99,6 +99,14 @@ name 为 `dsh-skill-evolve-plugin`；如你的 DSH 版本需要，请重启或�
   包含待确认提案逐条变更预览（新增正文或补丁 -/+ 与预计补丁后版本）、写后观察/自动回滚
   结局、最近审计、今日模型遥测与预算；所有字段 HTML 转义。`skill_evolve_apply_pending`
   新增 `mode=reject`：拒绝并移除提案，不写技能库，记 `review.rejected` 审计。
+- **界面内人工审阅面板**（可选；当 Web 宿主提供会话输入区的 composer dock 时显示）：
+  插件的 `./client` 入口在输入区注册“技能演化”入口与待确认数量徽标。展开后可查看每条
+  待确认提案的新增正文、补丁前后对比、安全提醒与来源信息，并可直接**批准**、**拒绝**或
+  **编辑提案 JSON** 后再批准。拒绝只移除提案；批准走与 `mode=apply` 相同的校验、备份、
+  写后观察与审计流程；编辑只保存和重新校验提案，不写技能库。面板只调用插件自己的精确
+  路由 `GET/POST /skill-evolve/review`，要求会话认证且同源；带外站 Origin、非 JSON 写请求
+  或过大的请求体都会被拒绝。不依赖外部 UI 包；没有 Web 宿主时原有工具照常可用。
+  `skill_evolve_apply_pending mode=edit` 在对话中提供同样的编辑能力。
 - **立即复盘**：`skill_evolve_review` 对当前会话立刻触发一次自动复盘，不等工具迭代阈值、
   会话冷却或每日复盘次数上限（仍受模型预算与安全闸门约束）；`autoApply=false` 时提案进入
   待确认列表。它复用与自动复盘相同的审阅逻辑与审计。
@@ -163,7 +171,7 @@ name 为 `dsh-skill-evolve-plugin`；如你的 DSH 版本需要，请重启或�
 | `skill_evolve_status` | 查看受管技能、信号、策展、模型与路径 |
 | `skill_evolve_scan` | 把近期失败/重复信号变成提案 |
 | `skill_evolve_learn` | 从当前会话、文件或笔记摘录工作流 |
-| `skill_evolve_apply_pending` | 查看并应用/拒绝待确认提案（`mode=plan/apply/reject`） |
+| `skill_evolve_apply_pending` | 查看、编辑、应用或拒绝待确认提案（`mode=plan/apply/reject/edit`；`mode=edit` 接收完整 `skills` 数组，只保存提案） |
 | `skill_evolve_curate` | 老化、归档、可选伞式合并 |
 | `skill_evolve_rollback` | 回滚版本或恢复归档 |
 | `skill_evolve_review` | 立即对当前会话复盘（不等阈值/冷却；受预算约束） |

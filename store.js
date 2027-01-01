@@ -1314,6 +1314,19 @@ export class SkillStore {
     return before - this.state.pendingProposals.length;
   }
 
+  /** Replace editable fields on one pending proposal, preserving its id. */
+  updatePendingProposal(id, patch) {
+    const index = this.state.pendingProposals.findIndex((p) => p?.id === id);
+    if (index === -1) return null;
+    this.state.pendingProposals[index] = {
+      ...this.state.pendingProposals[index],
+      ...(patch && typeof patch === 'object' ? patch : {}),
+      id,
+    };
+    this.saveState();
+    return this.state.pendingProposals[index];
+  }
+
   addSignal(rec) {
     this.state.signals.push(rec);
     if (this.state.signals.length > 2000)

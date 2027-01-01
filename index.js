@@ -18,6 +18,9 @@ import { AutoEvolver } from './autoEvolver.js';
 import { AutoCurator } from './autoCurator.js';
 import { buildTools } from './tools.js';
 import { RegressionMonitor } from './watch.js';
+import { createReviewService, handleReviewRequest } from './review.js';
+
+const REVIEW_ROUTE = '/skill-evolve/review';
 
 export const name = 'dsh-skill-evolve';
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -120,6 +123,8 @@ export function apply(ctx, rawConfig = {}) {
   const monitor = new RegressionMonitor({ store, config, logger });
   const signals = new SignalCollector({ store, config, logger, monitor });
   const runtime = { ctx, store, config, signals, monitor, logger };
+  const reviewer = createReviewService(runtime);
+  runtime.reviewer = reviewer;
 
   // Register our public tools in the root tool registry. Registration
   // returns a disposer managed by the plugin's fiber (ctx.tools.register uses
@@ -128,6 +133,12 @@ export function apply(ctx, rawConfig = {}) {
   for (const tool of tools) {
     ctx.tools.register(tool);
   }
+
+  // A small same-origin, session-authenticated route backs the optional
+  // in-GUI review panel. Wait for the host to publish webServer: plugins can
+  // mount before that service exists, in which case an immediate ctx.get()
+  // would read undefined and leave the route permanently unregistered.
+  mountReviewRoute(ctx, reviewer, logger);
 
   if (signals.enabled) {
     const disposeSignals = signals.attach(ctx);
@@ -169,7 +180,48 @@ export function apply(ctx, rawConfig = {}) {
     + `dailyModelCallLimit=${config.dailyModelCallLimit}, dailyTokenBudget=${config.dailyTokenBudget}`,
   );
 
-  return { config, store, signals, monitor, autoEvolver, autoCurator, tools };
+  return { config, store, signals, monitor, autoEvolver, autoCurator, tools, reviewer, reviewRoute: REVIEW_ROUTE };
+}
+
+/**
+ * Register the review route when the optional webServer service is available.
+ * The scoped effect owns the route's disposer, so a hot remount cannot leave a
+ * duplicate exact route behind. Hosts without a web server (and simple test
+ * contexts) still mount the agent tools.
+ */
+export function mountReviewRoute(ctx, reviewer, logger) {
+  const register = (webCtx) => {
+    const bind = () => {
+      const server = webCtx.webServer
+        ?? (typeof webCtx.get === 'function' ? webCtx.get('webServer') : undefined);
+      if (!server || typeof server.register !== 'function') return undefined;
+      return server.register({
+        kind: 'exact',
+        path: REVIEW_ROUTE,
+        auth: 'required',
+        handler: (req, res) => handleReviewRequest(reviewer, req, res, { logger }),
+      });
+    };
+    if (typeof webCtx.effect === 'function')
+      webCtx.effect(bind, 'dsh-skill-evolve: review route');
+    else
+      bind();
+  };
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], register);
+    return true;
+  }
+
+  const server = typeof ctx.get === 'function' ? ctx.get('webServer') : ctx.webServer;
+  if (server && typeof server.register === 'function') {
+    register({
+      webServer: server,
+      effect: typeof ctx.effect === 'function' ? ctx.effect.bind(ctx) : undefined,
+    });
+    return true;
+  }
+  return false;
 }
 
 export default { name, inject, apply, resolveConfig };

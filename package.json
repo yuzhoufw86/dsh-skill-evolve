@@ -1,6 +1,6 @@
 {
   "name": "dsh-skill-evolve-plugin",
-  "version": "0.6.6",
+  "version": "0.6.8",
   "description": "Self-evolving skills for DeepSeek Harness: turn failures, corrections and repeated workflows into reviewed SKILL.md updates with backups, rollback, budgets and reversible curation.",
   "license": "MIT",
   "author": "dsh-skill-evolve contributors",
@@ -24,6 +24,7 @@
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -33,13 +34,20 @@
     "dsh": "^0.4.0-alpha.1"
   },
   "scripts": {
-    "test": "node --test test/core.test.js test/evolve-safety.test.js test/p2.test.js test/p3.test.js",
+    "test": "node --test test/core.test.js test/evolve-safety.test.js test/p2.test.js test/p3.test.js test/review.test.js test/review-panel.test.js",
     "eval": "node eval.js",
     "prepublishOnly": "npm test"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "files": [
@@ -57,6 +65,8 @@
     "watch.js",
     "telemetry.js",
     "reviewReport.js",
+    "review.js",
+    "client.js",
     "eval.js",
     "cordis.patch.yml",
     "locale/*.json",
