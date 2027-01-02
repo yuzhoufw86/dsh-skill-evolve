@@ -315,9 +315,10 @@ test('skill_evolve_review immediately reviews the calling agent session and reco
       autoEvolve: true, autoApply: false, nudgeInterval: 99, minSignals: 1, minReviewGapMinutes: 60, maxReviewsPerDay: 1,
     });
     const mounted = mount(fc.ctx, config);
+    assert.equal(mounted, undefined, 'Cordis plugin apply must not return a business object as an effect');
     const tool = fc.registered.get('skill_evolve_review');
     assert.ok(tool, 'skill_evolve_review is registered');
-    assert.equal(mounted.tools.length, 8);
+    assert.equal(fc.registered.size, 8);
 
     const empty = await tool.execute({}, {});
     assert.match(empty.report, /没有可用的会话上下文/);
@@ -328,16 +329,17 @@ test('skill_evolve_review immediately reviews the calling agent session and reco
     const out = await tool.execute({}, { agent });
     assert.match(out.report, /已生成待确认提案 prop-/);
     assert.equal(modelCalls, 1, 'manual review bypasses nudge threshold/cooldown');
-    assert.equal(mounted.store.pendingProposals().length, 1);
-    assert.equal(mounted.store.managedSkills().length, 0, 'autoApply=false still parks manual review proposals');
-    const t = mounted.store.state.telemetry;
+    const freshStore = () => new SkillStore({ skillsRoot: f.skillsRoot, logsRoot: f.logsRoot });
+    assert.equal(freshStore().pendingProposals().length, 1);
+    assert.equal(freshStore().managedSkills().length, 0, 'autoApply=false still parks manual review proposals');
+    const t = freshStore().state.telemetry;
     assert.equal(t.calls, 1);
     assert.equal(t.tokens.total, 50);
     assert.equal(t.tokens.input, 30);
     assert.equal(t.tokens.output, 20);
     assert.equal(t.tokens.estimated, 0);
     assert.equal(t.byTrigger['auto-evolve:manual'].calls, 1);
-    assert.ok(mounted.store.recentAudit(20).some((a) => a.op === 'auto-evolve.proposed' && a.trigger === 'manual'));
+    assert.ok(f.store.recentAudit(20).some((a) => a.op === 'auto-evolve.proposed' && a.trigger === 'manual'));
   } finally { f.cleanup(); }
 });
 

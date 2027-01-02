@@ -180,7 +180,10 @@ export function apply(ctx, rawConfig = {}) {
     + `dailyModelCallLimit=${config.dailyModelCallLimit}, dailyTokenBudget=${config.dailyTokenBudget}`,
   );
 
-  return { config, store, signals, monitor, autoEvolver, autoCurator, tools, reviewer, reviewRoute: REVIEW_ROUTE };
+  // Cordis treats the plugin return value as an effect result. Returning a
+  // plain runtime object is rejected as "Invalid effect" by DSH 0.4.1-alpha.2
+  // and unloads the plugin; lifecycle cleanup is owned by ctx.effect above.
+  return undefined;
 }
 
 /**

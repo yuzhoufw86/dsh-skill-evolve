@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.9] - 2027-01-02
+
+### Fixed
+
+- Restored mounting on DSH 0.4.1-alpha.2. Cordis now validates a plugin apply
+  result as an effect; returning the plain runtime diagnostics object caused
+  `Invalid effect` and unloaded the plugin. The entrypoint returns `undefined`
+  and leaves cleanup/ownership to the registered context effects.
+
 ## [0.6.8] - 2026-12-29
 
 ### Changed

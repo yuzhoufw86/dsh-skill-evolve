@@ -31,7 +31,7 @@ npm 包名为 `dsh-skill-evolve-plugin`；DSH 内部插件 id、`managed_by` 标
 安装已上传的 GitHub Release tarball：
 
 ```sh
-dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.8/dsh-skill-evolve-plugin-0.6.8.tgz"
+dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.9/dsh-skill-evolve-plugin-0.6.9.tgz"
 ```
 
 后续版本的 GitHub Release tarball 可用 `dsh plugin --profile <profile> add <tarball-url>` 安装。该包尚未发布到 npm。

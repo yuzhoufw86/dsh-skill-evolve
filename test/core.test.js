@@ -536,9 +536,9 @@ test('mount registers tools and subscribers through Cordis context and is reload
     const fc = fakeCtx();
     const config = { skillsRoot: f.skillsRoot, logsRoot: f.logsRoot, provider: 'commandcode', model: 'fixture/model' };
     const mounted = mount(fc.ctx, config);
-    assert.equal(mounted.tools.length, 8);
+    assert.equal(mounted, undefined, 'Cordis plugin apply must not return a business object as an effect');
     assert.equal(fc.registered.size, 8);
-    for (const t of mounted.tools) {
+    for (const t of fc.registered.values()) {
       assert.equal(typeof t.description, 'string');
       assert.equal(typeof t.output.render, 'function');
       assert.equal(t.parameters.type, 'object');
@@ -547,10 +547,11 @@ test('mount registers tools and subscribers through Cordis context and is reload
     }
     assert.ok(fc.listeners.get('tools/result').length >= 1);
     assert.ok(fc.listeners.get('agent/turn-stopping').length >= 1);
-    assert.equal(mounted.config.provider, 'commandcode');
-    assert.equal(mounted.config.model, 'fixture/model');
-    assert.equal(mounted.config.autoApply, false);
-    assert.equal(mounted.config.autoEvolve, true);
+    const resolved = resolveConfig(config);
+    assert.equal(resolved.provider, 'commandcode');
+    assert.equal(resolved.model, 'fixture/model');
+    assert.equal(resolved.autoApply, false);
+    assert.equal(resolved.autoEvolve, true);
     const output = await fc.registered.get('skill_evolve_status').execute({}, {});
     assert.equal(typeof output.report, 'string');
     assert.match(output.report, /技能自进化/);
@@ -890,12 +891,13 @@ test('mount wires AutoCurator through the Cordis timer service and status expose
     const fc = fakeCtx();
     let ticks = 0;
     let intervalMs = 0;
-    let disposed = 0;
-    fc.ctx.interval = (fn, ms) => { ticks += 1; intervalMs = ms; fc.ctx.tickFn = fn; return () => { disposed += 1; }; };
+    let intervalDisposer;
+    fc.ctx.interval = (fn, ms) => { ticks += 1; intervalMs = ms; fc.ctx.tickFn = fn; intervalDisposer = () => {}; return intervalDisposer; };
     const mounted = mount(fc.ctx, { skillsRoot: f.skillsRoot, logsRoot: f.logsRoot, provider: 'commandcode', model: 'fixture/model', autoCurate: true });
-    assert.ok(mounted.autoCurator);
+    assert.equal(mounted, undefined, 'Cordis plugin apply must not return a business object as an effect');
     assert.equal(ticks, 1);
     assert.equal(intervalMs, 15 * 60 * 1000);
+    assert.equal(typeof intervalDisposer, 'function');
     assert.equal(typeof fc.ctx.tickFn, 'function');
     // The scheduled tick runs the idle gate (host is active) without throwing.
     fc.ctx.tickFn();
@@ -904,7 +906,5 @@ test('mount wires AutoCurator through the Cordis timer service and status expose
     const out = await fc.registered.get('skill_evolve_status').execute({ detail: 'telemetry' }, {});
     assert.match(out.report, /自动遥测/);
     assert.match(out.report, /后台策展运行次数/);
-    mounted.autoCurator.dispose();
-    assert.equal(disposed, 1);
   } finally { f.cleanup(); }
 });

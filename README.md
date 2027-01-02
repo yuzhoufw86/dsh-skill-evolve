@@ -27,7 +27,7 @@ The npm package is `dsh-skill-evolve-plugin`. The in-DSH plugin id, `managed_by`
 Install the published GitHub Release tarball:
 
 ```sh
-dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.8/dsh-skill-evolve-plugin-0.6.8.tgz"
+dsh plugin --profile <profile> add "https://github.com/yuzhoufw86/dsh-skill-evolve/releases/download/v0.6.9/dsh-skill-evolve-plugin-0.6.9.tgz"
 ```
 
 Use `dsh plugin --profile <profile> add <tarball-url>` for future Release tarballs. The package is not yet published to npm.
